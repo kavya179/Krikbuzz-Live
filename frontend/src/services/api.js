@@ -1,0 +1,200 @@
+const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api';
+
+const REFRESH_TOKEN_KEY = 'krikbuzz_refresh_token';
+
+// Access token stays in memory; refresh token persists in sessionStorage for the current tab session.
+let accessToken = null;
+let refreshInFlight = null;
+
+export class ApiError extends Error {
+  constructor(message, { status = 0, fieldErrors = {} } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.fieldErrors = fieldErrors;
+  }
+}
+
+export function getAccessToken() {
+  return accessToken;
+}
+
+export function getRefreshToken() {
+  try {
+    return window.sessionStorage.getItem(REFRESH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setTokens({ access, refresh } = {}) {
+  if (typeof access === 'string') {
+    accessToken = access;
+  }
+  if (typeof refresh === 'string') {
+    try {
+      window.sessionStorage.setItem(REFRESH_TOKEN_KEY, refresh);
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+  }
+}
+
+export function clearTokens() {
+  accessToken = null;
+  try {
+    window.sessionStorage.removeItem(REFRESH_TOKEN_KEY);
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+function parseErrorPayload(data, status) {
+  if (!data || typeof data !== 'object') {
+    return {
+      message: `Request failed (${status}).`,
+      fieldErrors: {},
+    };
+  }
+
+  const fieldErrors = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (key === 'detail' || key === 'non_field_errors') continue;
+    if (Array.isArray(value) && value.length > 0) {
+      fieldErrors[key] = String(value[0]);
+    } else if (typeof value === 'string') {
+      fieldErrors[key] = value;
+    }
+  }
+
+  let message = '';
+  if (typeof data.detail === 'string') {
+    message = data.detail;
+  } else if (Array.isArray(data.non_field_errors) && data.non_field_errors.length > 0) {
+    message = String(data.non_field_errors[0]);
+  } else {
+    const firstFieldError = Object.values(fieldErrors)[0];
+    message = firstFieldError || `Request failed (${status}).`;
+  }
+
+  return { message, fieldErrors };
+}
+
+export async function refreshAccessToken() {
+  const refresh = getRefreshToken();
+  if (!refresh) {
+    throw new ApiError('No refresh token available.', { status: 401 });
+  }
+
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      try {
+        const data = await apiRequest('/auth/token/refresh/', {
+          method: 'POST',
+          body: { refresh },
+          auth: false,
+        });
+        if (!data?.access) {
+          throw new ApiError('Failed to refresh session.', { status: 401 });
+        }
+        setTokens({ access: data.access, refresh: data.refresh });
+        return data.access;
+      } catch (err) {
+        clearTokens();
+        throw err;
+      } finally {
+        refreshInFlight = null;
+      }
+    })();
+  }
+
+  return refreshInFlight;
+}
+
+export async function apiRequest(
+  path,
+  { method = 'GET', body, auth = true, signal, _retried = false } = {}
+) {
+  const headers = {
+    Accept: 'application/json',
+  };
+
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  if (auth && accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
+    });
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      throw err;
+    }
+    throw new ApiError('Unable to reach the server. Please check your connection.');
+  }
+
+  if (response.status === 401 && auth && !_retried && getRefreshToken()) {
+    await refreshAccessToken();
+    return apiRequest(path, { method, body, auth, signal, _retried: true });
+  }
+
+  const contentType = response.headers.get('content-type') || '';
+  const data = contentType.includes('application/json')
+    ? await response.json().catch(() => null)
+    : null;
+
+  if (!response.ok) {
+    const { message, fieldErrors } = parseErrorPayload(data, response.status);
+    throw new ApiError(message, { status: response.status, fieldErrors });
+  }
+
+  return data;
+}
+
+export function checkBackendHealth(signal) {
+  return apiRequest('/health/', { auth: false, signal });
+}
+
+export function signupUser({ name, email, password }) {
+  return apiRequest('/auth/signup/', {
+    method: 'POST',
+    body: { name, email, password },
+    auth: false,
+  });
+}
+
+export function loginUser({ email, password }) {
+  return apiRequest('/auth/login/', {
+    method: 'POST',
+    body: { email, password },
+    auth: false,
+  });
+}
+
+export function fetchCurrentUser(signal) {
+  return apiRequest('/auth/me/', {
+    method: 'GET',
+    auth: true,
+    signal,
+  });
+}
+
+export function updateCurrentUser({ name }) {
+  return apiRequest('/auth/me/', {
+    method: 'PATCH',
+    body: { name },
+    auth: true,
+  });
+}
+
+export { API_BASE_URL };

@@ -1,0 +1,315 @@
+"""
+Serializers for matches, innings, and ball deliveries.
+"""
+
+from django.db import transaction
+from rest_framework import serializers
+
+from matches.models import BallDelivery, Innings, Match
+
+
+class InningsSerializer(serializers.ModelSerializer):
+    """Read serializer for innings scoreboard including computed overs and run rate."""
+
+    overs = serializers.CharField(read_only=True)
+    run_rate = serializers.FloatField(read_only=True)
+
+    class Meta:
+        model = Innings
+        fields = (
+            'id',
+            'match',
+            'innings_number',
+            'batting_team',
+            'bowling_team',
+            'total_runs',
+            'wickets',
+            'legal_balls',
+            'overs',
+            'run_rate',
+        )
+        read_only_fields = fields
+
+
+class InningsCreateSerializer(serializers.ModelSerializer):
+    """Admin serializer for starting/creating an innings inside a match."""
+
+    innings_number = serializers.IntegerField(min_value=1, required=False)
+
+    class Meta:
+        model = Innings
+        fields = ('innings_number', 'batting_team', 'bowling_team')
+
+    def validate(self, attrs):
+        match = self.context['match']
+        batting_team = attrs['batting_team'].strip()
+        bowling_team = attrs['bowling_team'].strip()
+
+        if batting_team.lower() == bowling_team.lower():
+            raise serializers.ValidationError(
+                'batting_team and bowling_team must be different.'
+            )
+
+        valid_teams = {match.team_a.strip().lower(), match.team_b.strip().lower()}
+        if batting_team.lower() not in valid_teams or bowling_team.lower() not in valid_teams:
+            raise serializers.ValidationError(
+                'batting_team and bowling_team must match the teams in this match.'
+            )
+
+        innings_number = attrs.get('innings_number')
+        if innings_number is None:
+            last_innings = match.innings.order_by('-innings_number').first()
+            innings_number = (last_innings.innings_number + 1) if last_innings else 1
+        elif match.innings.filter(innings_number=innings_number).exists():
+            raise serializers.ValidationError(
+                {'innings_number': 'An innings with this number already exists for this match.'}
+            )
+
+        attrs['batting_team'] = batting_team
+        attrs['bowling_team'] = bowling_team
+        attrs['innings_number'] = innings_number
+        return attrs
+
+    def create(self, validated_data):
+        match = self.context['match']
+        with transaction.atomic():
+            locked_match = Match.objects.select_for_update().get(pk=match.pk)
+            innings = Innings.objects.create(match=locked_match, **validated_data)
+            locked_match.current_innings = innings
+            if locked_match.status == Match.Status.UPCOMING:
+                locked_match.status = Match.Status.LIVE
+            locked_match.save(update_fields=['current_innings', 'status', 'updated_at'])
+        return innings
+
+
+class MatchListSerializer(serializers.ModelSerializer):
+    """Serializer for listing matches with current innings summary."""
+
+    current_innings = InningsSerializer(read_only=True)
+
+    class Meta:
+        model = Match
+        fields = (
+            'id',
+            'team_a',
+            'team_b',
+            'status',
+            'venue',
+            'start_time',
+            'current_innings',
+        )
+
+
+class MatchDetailSerializer(serializers.ModelSerializer):
+    """Serializer for match details including all innings scoreboards."""
+
+    current_innings = InningsSerializer(read_only=True)
+    innings = InningsSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Match
+        fields = (
+            'id',
+            'team_a',
+            'team_b',
+            'status',
+            'venue',
+            'start_time',
+            'current_innings',
+            'innings',
+            'created_at',
+            'updated_at',
+        )
+
+
+class MatchWriteSerializer(serializers.ModelSerializer):
+    """Admin serializer for creating and updating matches."""
+
+    class Meta:
+        model = Match
+        fields = (
+            'id',
+            'team_a',
+            'team_b',
+            'status',
+            'venue',
+            'start_time',
+            'current_innings',
+        )
+        read_only_fields = ('id',)
+
+    def validate(self, attrs):
+        team_a = attrs.get('team_a', getattr(self.instance, 'team_a', '')).strip()
+        team_b = attrs.get('team_b', getattr(self.instance, 'team_b', '')).strip()
+        if not team_a or not team_b:
+            raise serializers.ValidationError('Both team_a and team_b are required.')
+        if team_a.lower() == team_b.lower():
+            raise serializers.ValidationError('team_a and team_b must be different teams.')
+
+        current_innings = attrs.get('current_innings')
+        if current_innings is not None:
+            if self.instance is None or current_innings.match_id != self.instance.id:
+                raise serializers.ValidationError(
+                    {'current_innings': 'current_innings must belong to this match.'}
+                )
+
+        if 'team_a' in attrs:
+            attrs['team_a'] = team_a
+        if 'team_b' in attrs:
+            attrs['team_b'] = team_b
+        if 'venue' in attrs:
+            attrs['venue'] = attrs['venue'].strip()
+        return attrs
+
+
+class BallDeliverySerializer(serializers.ModelSerializer):
+    """Read serializer for ball deliveries."""
+
+    is_legal_delivery = serializers.BooleanField(read_only=True)
+    innings_number = serializers.IntegerField(source='innings.innings_number', read_only=True)
+
+    class Meta:
+        model = BallDelivery
+        fields = (
+            'id',
+            'innings',
+            'innings_number',
+            'sequence_number',
+            'over_number',
+            'ball_number',
+            'runs',
+            'extras',
+            'extra_type',
+            'is_legal_delivery',
+            'is_wicket',
+            'wicket_details',
+            'commentary',
+            'timestamp',
+        )
+        read_only_fields = fields
+
+
+class BallDeliveryCreateSerializer(serializers.Serializer):
+    """Admin serializer that atomically records a delivery and updates innings totals."""
+
+    innings_id = serializers.IntegerField(required=False)
+    sequence_number = serializers.IntegerField(min_value=1, required=False)
+    over_number = serializers.IntegerField(min_value=0, required=False)
+    ball_number = serializers.IntegerField(min_value=1, max_value=6, required=False)
+    runs = serializers.IntegerField(min_value=0, default=0)
+    extras = serializers.IntegerField(min_value=0, required=False)
+    extra_type = serializers.ChoiceField(
+        choices=BallDelivery.ExtraType.choices,
+        default=BallDelivery.ExtraType.NONE,
+    )
+    is_wicket = serializers.BooleanField(default=False)
+    wicket_details = serializers.JSONField(required=False, allow_null=True)
+    commentary = serializers.CharField(required=False, allow_blank=True, default='')
+
+    def validate(self, attrs):
+        extra_type = attrs.get('extra_type', BallDelivery.ExtraType.NONE)
+        if 'extras' not in attrs:
+            attrs['extras'] = 1 if extra_type in BallDelivery.ILLEGAL_EXTRA_TYPES else 0
+        elif extra_type in BallDelivery.ILLEGAL_EXTRA_TYPES and attrs['extras'] < 1:
+            raise serializers.ValidationError(
+                {'extras': 'Wide and no-ball deliveries must award at least 1 extra run.'}
+            )
+
+        wicket_details = attrs.get('wicket_details')
+        is_wicket = attrs.get('is_wicket', False)
+        if wicket_details:
+            is_wicket = True
+        attrs['is_wicket'] = is_wicket
+        return attrs
+
+    def create(self, validated_data):
+        match = self.context['match']
+        innings_id = validated_data.pop('innings_id', None)
+
+        with transaction.atomic():
+            locked_match = Match.objects.select_for_update().get(pk=match.pk)
+            if locked_match.status == Match.Status.COMPLETED:
+                raise serializers.ValidationError(
+                    'Cannot record deliveries for a completed match.'
+                )
+
+            if innings_id is not None:
+                try:
+                    innings = Innings.objects.select_for_update().get(
+                        pk=innings_id,
+                        match=locked_match,
+                    )
+                except Innings.DoesNotExist as exc:
+                    raise serializers.ValidationError(
+                        {'innings_id': 'Innings not found for this match.'}
+                    ) from exc
+            elif locked_match.current_innings_id is not None:
+                innings = Innings.objects.select_for_update().get(
+                    pk=locked_match.current_innings_id
+                )
+            else:
+                raise serializers.ValidationError(
+                    'Match has no active innings. Create an innings first or specify innings_id.'
+                )
+
+            if validated_data['is_wicket'] and innings.wickets >= 10:
+                raise serializers.ValidationError(
+                    'Cannot record another wicket; innings already has 10 wickets.'
+                )
+
+            last_delivery = innings.deliveries.order_by('-sequence_number').first()
+            next_seq = (last_delivery.sequence_number + 1) if last_delivery else 1
+            seq = validated_data.get('sequence_number')
+            if seq is None:
+                seq = next_seq
+            elif last_delivery and seq <= last_delivery.sequence_number:
+                raise serializers.ValidationError(
+                    {
+                        'sequence_number': (
+                            f'sequence_number must be strictly greater than '
+                            f'{last_delivery.sequence_number}.'
+                        )
+                    }
+                )
+
+            over_number = validated_data.get('over_number')
+            ball_number = validated_data.get('ball_number')
+            if over_number is None:
+                over_number = innings.legal_balls // 6
+            if ball_number is None:
+                ball_number = (innings.legal_balls % 6) + 1
+
+            delivery = BallDelivery.objects.create(
+                innings=innings,
+                sequence_number=seq,
+                over_number=over_number,
+                ball_number=ball_number,
+                runs=validated_data['runs'],
+                extras=validated_data['extras'],
+                extra_type=validated_data['extra_type'],
+                is_wicket=validated_data['is_wicket'],
+                wicket_details=validated_data.get('wicket_details'),
+                commentary=validated_data.get('commentary', ''),
+            )
+
+            innings.total_runs += delivery.total_delivery_runs
+            if delivery.is_wicket:
+                innings.wickets += 1
+            if delivery.is_legal_delivery:
+                innings.legal_balls += 1
+            innings.save(
+                update_fields=['total_runs', 'wickets', 'legal_balls', 'updated_at']
+            )
+
+            update_fields = []
+            if locked_match.current_innings_id != innings.id:
+                locked_match.current_innings = innings
+                update_fields.append('current_innings')
+            if locked_match.status == Match.Status.UPCOMING:
+                locked_match.status = Match.Status.LIVE
+                update_fields.append('status')
+            if update_fields:
+                update_fields.append('updated_at')
+                locked_match.save(update_fields=update_fields)
+
+        return delivery
