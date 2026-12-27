@@ -6,8 +6,12 @@ from django.db import IntegrityError, transaction
 from rest_framework import serializers
 
 from matches.models import Innings, Match
-from predictions.models import LeaderboardEntry, Prediction
-from predictions.services import get_next_predictable_over, is_over_started
+from predictions.models import DeliveryPrediction, LeaderboardEntry, Prediction
+from predictions.services import (
+    get_next_delivery_sequence,
+    get_next_predictable_over,
+    is_over_started,
+)
 
 
 class PredictionSerializer(serializers.ModelSerializer):
@@ -58,7 +62,7 @@ class PredictionCreateSerializer(serializers.Serializer):
             locked_match = Match.objects.select_for_update().get(pk=match.pk)
             if locked_match.status == Match.Status.COMPLETED:
                 raise serializers.ValidationError(
-                    'Cannot submit predictions for a completed match.'
+                    'This match has ended. New predictions are closed.'
                 )
 
             if innings_id is not None:
@@ -141,3 +145,131 @@ class LeaderboardEntrySerializer(serializers.ModelSerializer):
             'updated_at',
         )
         read_only_fields = fields
+
+
+class DeliveryPredictionSerializer(serializers.ModelSerializer):
+    """Read serializer for a fan's next-delivery prediction."""
+
+    innings_number = serializers.IntegerField(source='innings.innings_number', read_only=True)
+    predicted_label = serializers.CharField(source='get_predicted_outcome_display', read_only=True)
+    actual_label = serializers.SerializerMethodField()
+
+    class Meta:
+        model = DeliveryPrediction
+        fields = (
+            'id',
+            'match',
+            'innings',
+            'innings_number',
+            'target_sequence_number',
+            'predicted_outcome',
+            'predicted_label',
+            'is_locked',
+            'is_scored',
+            'actual_outcome',
+            'actual_label',
+            'is_correct',
+            'points_awarded',
+            'created_at',
+            'scored_at',
+        )
+        read_only_fields = fields
+
+    def get_actual_label(self, obj):
+        if not obj.actual_outcome:
+            return None
+        return obj.get_actual_outcome_display()
+
+
+class DeliveryPredictionCreateSerializer(serializers.Serializer):
+    """Serializer for submitting one next-ball prediction per fan per upcoming delivery."""
+
+    innings_id = serializers.IntegerField(required=False)
+    target_sequence_number = serializers.IntegerField(min_value=1, required=False)
+    predicted_outcome = serializers.ChoiceField(choices=DeliveryPrediction.Outcome.choices)
+
+    def create(self, validated_data):
+        match = self.context['match']
+        user = self.context['request'].user
+        innings_id = validated_data.get('innings_id')
+        target_seq = validated_data.get('target_sequence_number')
+        predicted_outcome = validated_data['predicted_outcome']
+
+        with transaction.atomic():
+            locked_match = Match.objects.select_for_update().get(pk=match.pk)
+            if locked_match.status == Match.Status.COMPLETED:
+                raise serializers.ValidationError(
+                    'This match has ended. New predictions are closed.'
+                )
+            if locked_match.is_simulating:
+                raise serializers.ValidationError(
+                    'Predictions are locked while a match simulation is in progress.'
+                )
+
+            if innings_id is not None:
+                try:
+                    innings = Innings.objects.select_for_update().get(
+                        pk=innings_id,
+                        match=locked_match,
+                    )
+                except Innings.DoesNotExist as exc:
+                    raise serializers.ValidationError(
+                        {'innings_id': 'Innings not found for this match.'}
+                    ) from exc
+            elif locked_match.current_innings_id is not None:
+                innings = Innings.objects.select_for_update().get(
+                    pk=locked_match.current_innings_id
+                )
+            else:
+                raise serializers.ValidationError(
+                    'Match has no active innings for predictions.'
+                )
+
+            if innings.wickets >= 10:
+                raise serializers.ValidationError(
+                    'Predictions are unavailable because this innings is completed.'
+                )
+
+            next_seq = get_next_delivery_sequence(innings)
+            if target_seq is None:
+                target_seq = next_seq
+            elif target_seq < next_seq:
+                raise serializers.ValidationError(
+                    {
+                        'target_sequence_number': (
+                            'Predictions for this delivery are locked because the delivery has already been recorded.'
+                        )
+                    }
+                )
+            elif target_seq > next_seq:
+                raise serializers.ValidationError(
+                    {
+                        'target_sequence_number': (
+                            f'Only the next upcoming delivery (#{next_seq}) can be predicted.'
+                        )
+                    }
+                )
+
+            if DeliveryPrediction.objects.filter(
+                user=user,
+                innings=innings,
+                target_sequence_number=target_seq,
+            ).exists():
+                raise serializers.ValidationError(
+                    'You have already submitted a prediction for this upcoming delivery.'
+                )
+
+            try:
+                prediction = DeliveryPrediction.objects.create(
+                    user=user,
+                    match=locked_match,
+                    innings=innings,
+                    target_sequence_number=target_seq,
+                    predicted_outcome=predicted_outcome,
+                )
+            except IntegrityError as exc:
+                raise serializers.ValidationError(
+                    'You have already submitted a prediction for this upcoming delivery.'
+                ) from exc
+
+        return prediction

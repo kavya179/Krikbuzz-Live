@@ -35,36 +35,40 @@ Krikbuzz-Live/
 - Python 3.12+
 - Node.js 20+ and npm
 - PostgreSQL 15+
-- Redis 7+ (or Memurai on Windows)
+- Redis 7+ (optional locally; required in production for multi-instance WebSockets and shared SportScore caching)
 
 ## Environment Setup
 
 ### 1. Backend (`backend/.env`)
 
-Copy `backend/.env.example` to `backend/.env` and update values for your local PostgreSQL and Redis instances:
+Copy `backend/.env.example` to `backend/.env` and update values for your local PostgreSQL instance:
 
 ```powershell
 Copy-Item backend\.env.example backend\.env
 ```
 
+Local Windows development defaults (`DJANGO_DEBUG=True`, `USE_REDIS=False`) use Django's `InMemoryChannelLayer` and `LocMemCache`, so you can run the app and all tests without installing Redis or Docker.
+
 Key environment variables:
-- `DJANGO_SECRET_KEY`
-- `DJANGO_DEBUG`
-- `DJANGO_ALLOWED_HOSTS`
-- `CORS_ALLOWED_ORIGINS`
-- `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`
-- `REDIS_URL`
-- `GEMINI_API_KEY` (used in a later phase)
+- `DJANGO_DEBUG` — defaults to `False` if omitted; set `True` only for local development
+- `DJANGO_SECRET_KEY` — **required** cryptographically random key in production (`DEBUG=False`)
+- `DJANGO_ALLOWED_HOSTS` — **required** comma-separated hostnames in production (wildcard `*` rejected)
+- `CORS_ALLOWED_ORIGINS` & `CSRF_TRUSTED_ORIGINS` — comma-separated frontend origins
+- `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` — PostgreSQL credentials (`DB_PASSWORD` required when `DEBUG=False`)
+- `USE_REDIS` & `REDIS_URL` — `RedisCache` and `RedisChannelLayer` are automatically enabled when `DJANGO_DEBUG=False` (`REDIS_URL` required in production) or when `USE_REDIS=True`
+- `THROTTLE_AUTH_SIGNUP`, `THROTTLE_AUTH_LOGIN`, `THROTTLE_AI_ASK` — DRF rate limits (defaults: `10/hour`, `20/minute`, `20/hour`)
+- `DJANGO_SECURE_SSL_REDIRECT`, `DJANGO_SESSION_COOKIE_SECURE`, `DJANGO_CSRF_COOKIE_SECURE`, `DJANGO_SECURE_HSTS_SECONDS` — production HTTPS/proxy hardening (enabled automatically when `DEBUG=False`)
+- `GEMINI_API_KEY`, `GEMINI_MODEL` — Gemini API credentials for moderation, live commentary, and Ask the Match
 
 ### 2. Frontend (`frontend/.env`)
 
-Copy `frontend/.env.example` to `frontend/.env`:
+Copy `frontend/.env.example` to `frontend/.env` (optional locally; `api.js` defaults to `http://127.0.0.1:8000/api` and `ws://127.0.0.1:8000/ws`):
 
 ```powershell
 Copy-Item frontend\.env.example frontend\.env
 ```
 
-## Installation & Running
+## Installation & Running (Windows Local)
 
 ### Backend (Django + ASGI / Channels)
 
@@ -79,6 +83,19 @@ daphne -b 127.0.0.1 -p 8000 config.asgi:application
 ```
 
 *(You can also use `python manage.py runserver` during development; `daphne` is registered in `INSTALLED_APPS`.)*
+
+### Production Deployment Notes
+
+1. Set `DJANGO_DEBUG=False` and configure strong `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`, `DB_PASSWORD`, and `REDIS_URL`.
+2. Collect static files for WhiteNoise serving:
+   ```powershell
+   python manage.py collectstatic --noinput
+   ```
+3. Verify production configuration before starting Daphne:
+   ```powershell
+   python manage.py check --deploy
+   ```
+4. Build the React bundle (`cd frontend && npm run build`) and serve `frontend/dist/` behind HTTPS alongside your ASGI backend (`daphne -b 0.0.0.0 -p 8000 config.asgi:application`).
 
 Verify backend health endpoint:
 - `GET http://127.0.0.1:8000/api/health/` -> `{"status": "ok"}`
@@ -320,6 +337,13 @@ Response (`200 OK`):
   "innings": []
 }
 ```
+
+## Real Cricket Data (SportScore API)
+
+Public endpoints proxying and caching SportScore responses for `60` seconds (`User-Agent: KrikbuzzLive/1.0`), using `CACHES['default']` (Redis in production, `LocMemCache` locally):
+
+- `GET /api/matches/real/` — optional `?status=live|upcoming|completed` and `?date=YYYY-MM-DD`
+- `GET /api/matches/real/<slug>/` — match summary, scorecard (when available), and provider ball-by-ball entries without fabricating missing deliveries
 
 ### Frontend (React + Vite + Tailwind CSS)
 

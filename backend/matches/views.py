@@ -131,20 +131,33 @@ class MatchBallsView(APIView):
         if since < 0:
             raise ValidationError({'since': 'since must be a non-negative integer.'})
 
-        deliveries = BallDelivery.objects.select_related('innings').filter(
-            innings__match=match,
-            sequence_number__gt=since,
-        )
-
         innings_param = request.query_params.get('innings')
         if innings_param is not None:
             try:
                 innings_number = int(innings_param)
             except (TypeError, ValueError) as exc:
                 raise ValidationError({'innings': 'innings must be a positive integer.'}) from exc
-            deliveries = deliveries.filter(innings__innings_number=innings_number)
+            if innings_number <= 0:
+                raise ValidationError({'innings': 'innings must be a positive integer.'})
+            deliveries = (
+                BallDelivery.objects.select_related('innings')
+                .filter(
+                    match=match,
+                    innings__innings_number=innings_number,
+                    sequence_number__gt=since,
+                )
+                .order_by('sequence_number', 'id')
+            )
+        else:
+            deliveries = (
+                BallDelivery.objects.select_related('innings')
+                .filter(
+                    match=match,
+                    match_sequence__gt=since,
+                )
+                .order_by('match_sequence', 'id')
+            )
 
-        deliveries = deliveries.order_by('innings__innings_number', 'sequence_number', 'id')
         return Response(BallDeliverySerializer(deliveries, many=True).data, status=status.HTTP_200_OK)
 
     def post(self, request, match_id):

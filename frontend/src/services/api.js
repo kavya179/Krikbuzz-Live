@@ -255,9 +255,10 @@ export function buildMatchWebSocketUrl(matchId, since = 0) {
   return `${base}?matchId=${encodeURIComponent(matchId)}&since=${encodeURIComponent(since)}`;
 }
 
-export function buildChatWebSocketUrl(matchId) {
+export function buildChatWebSocketUrl(matchId, token = accessToken) {
   const base = WS_BASE_URL.replace(/\/ws\/?$/, '').replace(/\/+$/, '');
-  return `${base}/ws/chat/${encodeURIComponent(matchId)}/`;
+  const url = `${base}/ws/chat/${encodeURIComponent(matchId)}/`;
+  return token ? `${url}?token=${encodeURIComponent(token)}` : url;
 }
 
 export function fetchMatchPredictions(matchId, signal) {
@@ -291,6 +292,69 @@ export function fetchMatchLeaderboard(matchId, signal) {
     method: 'GET',
     auth: false,
     signal,
+  });
+}
+
+export function fetchNextBallPredictions(matchId, signal) {
+  return apiRequest(
+    `/matches/${encodeURIComponent(matchId)}/next-ball-predictions/`,
+    {
+      method: 'GET',
+      auth: true,
+      signal,
+    }
+  );
+}
+
+export function submitNextBallPrediction(
+  matchId,
+  { predicted_outcome, target_sequence_number, innings_id }
+) {
+  const body = { predicted_outcome };
+  if (target_sequence_number !== undefined && target_sequence_number !== null) {
+    body.target_sequence_number = target_sequence_number;
+  }
+  if (innings_id !== undefined && innings_id !== null) {
+    body.innings_id = innings_id;
+  }
+  return apiRequest(
+    `/matches/${encodeURIComponent(matchId)}/next-ball-predictions/`,
+    {
+      method: 'POST',
+      body,
+      auth: true,
+    }
+  );
+}
+
+export function fetchGlobalLeaderboard(signal) {
+  return apiRequest('/predictions/leaderboard/', {
+    method: 'GET',
+    auth: false,
+    signal,
+  });
+}
+
+export function fetchMyPredictionSummary(signal) {
+  return apiRequest('/predictions/me/', {
+    method: 'GET',
+    auth: true,
+    signal,
+  });
+}
+
+export function fetchMatchSummary(matchId, signal) {
+  return apiRequest(`/matches/${encodeURIComponent(matchId)}/summary/`, {
+    method: 'GET',
+    auth: false,
+    signal,
+  });
+}
+
+export function refreshMatchSummary(matchId) {
+  return apiRequest(`/matches/${encodeURIComponent(matchId)}/summary/`, {
+    method: 'POST',
+    auth: true,
   });
 }
 

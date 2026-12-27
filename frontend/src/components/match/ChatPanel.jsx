@@ -79,7 +79,7 @@ export default function ChatPanel({ matchId }) {
   }, [matchId]);
 
   useEffect(() => {
-    if (!matchId) return undefined;
+    if (!matchId || !isAuthenticated) return undefined;
     let disposed = false;
 
     function openChatSocket() {
@@ -116,9 +116,12 @@ export default function ChatPanel({ matchId }) {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (closeEvent) => {
         if (disposed || socketRef.current !== ws) return;
         setWsConnected(false);
+        if (closeEvent?.code === 4401 || closeEvent?.code === 4403) {
+          return;
+        }
         reconnectTimerRef.current = setTimeout(openChatSocket, 2500);
       };
     }
@@ -138,7 +141,7 @@ export default function ChatPanel({ matchId }) {
         current.close();
       }
     };
-  }, [matchId]);
+  }, [matchId, isAuthenticated]);
 
   async function handleSend(event) {
     event.preventDefault();
@@ -192,18 +195,24 @@ export default function ChatPanel({ matchId }) {
         <span className="font-bold uppercase tracking-wide text-slate-900">
           Live Match Chat
         </span>
-        <span
-          className={`inline-flex items-center gap-1.5 font-semibold ${
-            wsConnected ? 'text-[#007A4D]' : 'text-slate-500'
-          }`}
-        >
+        {isAuthenticated ? (
           <span
-            className={`h-2 w-2 rounded-full ${
-              wsConnected ? 'bg-[#007A4D]' : 'bg-slate-400'
+            className={`inline-flex items-center gap-1.5 font-semibold ${
+              wsConnected ? 'text-[#007A4D]' : 'text-slate-500'
             }`}
-          />
-          {wsConnected ? 'Chat Connected' : 'Connecting Chat...'}
-        </span>
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                wsConnected ? 'bg-[#007A4D]' : 'bg-slate-400'
+              }`}
+            />
+            {wsConnected ? 'Chat Connected' : 'Connecting Chat...'}
+          </span>
+        ) : (
+          <span className="font-medium text-slate-500">
+            Login for live updates
+          </span>
+        )}
       </div>
 
       <div className="max-h-80 space-y-2.5 overflow-y-auto rounded-md border border-slate-200 bg-slate-50 p-4">

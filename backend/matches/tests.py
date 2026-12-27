@@ -320,6 +320,68 @@ class MatchAndScoreboardTests(APITestCase):
         bad_since = self.client.get(f'{balls_url}?since=-1')
         self.assertEqual(bad_since.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_multi_innings_balls_replay_uses_global_match_sequence_and_preserves_innings_filter(self):
+        match = self._create_match(Match.Status.LIVE)
+        innings1 = Innings.objects.create(
+            match=match,
+            batting_team='India',
+            bowling_team='Australia',
+            innings_number=1,
+        )
+        innings2 = Innings.objects.create(
+            match=match,
+            batting_team='Australia',
+            bowling_team='India',
+            innings_number=2,
+        )
+        match.current_innings = innings1
+        match.save(update_fields=['current_innings'])
+
+        self._auth_as(self.admin_token)
+        balls_url = reverse('match-balls', kwargs={'match_id': match.id})
+        for idx in range(1, 4):
+            res = self.client.post(
+                balls_url,
+                {'innings_id': innings1.id, 'runs': idx},
+                format='json',
+            )
+            self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+            self.assertEqual(res.data['delivery']['match_sequence'], idx)
+
+        for idx in range(1, 4):
+            res = self.client.post(
+                balls_url,
+                {'innings_id': innings2.id, 'runs': idx},
+                format='json',
+            )
+            self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+            self.assertEqual(res.data['delivery']['sequence_number'], idx)
+            self.assertEqual(res.data['delivery']['match_sequence'], idx + 3)
+
+        self._auth_as(None)
+        # Global replay with since=0 exposes match_sequence across innings
+        all_res = self.client.get(f'{balls_url}?since=0')
+        self.assertEqual(all_res.status_code, status.HTTP_200_OK)
+        self.assertEqual([b['match_sequence'] for b in all_res.data], [1, 2, 3, 4, 5, 6])
+        self.assertEqual([b['sequence_number'] for b in all_res.data], [1, 2, 3, 1, 2, 3])
+
+        # Global replay after nonzero global sequence (4) returns innings 2 balls 2 & 3 (match_sequence 5 & 6)
+        global_replay = self.client.get(f'{balls_url}?since=4')
+        self.assertEqual(global_replay.status_code, status.HTTP_200_OK)
+        self.assertEqual([b['match_sequence'] for b in global_replay.data], [5, 6])
+        self.assertEqual([b['innings_number'] for b in global_replay.data], [2, 2])
+        self.assertEqual([b['sequence_number'] for b in global_replay.data], [2, 3])
+
+        # Explicit innings filter preserves per-innings sequence_number replay
+        inn2_replay = self.client.get(f'{balls_url}?innings=2&since=1')
+        self.assertEqual(inn2_replay.status_code, status.HTTP_200_OK)
+        self.assertEqual([b['sequence_number'] for b in inn2_replay.data], [2, 3])
+        self.assertEqual([b['match_sequence'] for b in inn2_replay.data], [5, 6])
+
+        # Invalid innings param -> 400
+        self.assertEqual(self.client.get(f'{balls_url}?innings=0').status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.client.get(f'{balls_url}?innings=abc').status_code, status.HTTP_400_BAD_REQUEST)
+
     def test_wide_requires_extra_run_and_completed_match_blocks_deliveries(self):
         match = self._create_match(Match.Status.LIVE)
         innings = Innings.objects.create(

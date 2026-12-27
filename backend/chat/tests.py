@@ -155,7 +155,7 @@ class FanChatAndModerationTests(TransactionTestCase):
 
         ws = WebsocketCommunicator(
             application,
-            f'/ws/chat/{self.match.id}/',
+            f'/ws/chat/{self.match.id}/?token={self.fan_token}',
             headers=[(b'origin', b'http://localhost:5173')],
         )
         connected, _ = await ws.connect()
@@ -204,7 +204,7 @@ class FanChatAndModerationTests(TransactionTestCase):
 
         ws = WebsocketCommunicator(
             application,
-            f'/ws/chat/{self.match.id}/',
+            f'/ws/chat/{self.match.id}/?token={self.fan_token}',
             headers=[(b'origin', b'http://localhost:5173')],
         )
         self.assertTrue((await ws.connect())[0])
@@ -286,3 +286,111 @@ class FanChatAndModerationTests(TransactionTestCase):
             res_missing_key = self._post_chat({'text': 'Nice bowling'})
             self.assertEqual(res_missing_key.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
             self.assertEqual(ChatMessage.objects.count(), 0)
+
+    async def test_chat_ws_rejects_anonymous_invalid_tokens_and_invalid_matches(self):
+        # Anonymous connection rejected
+        anon_ws = WebsocketCommunicator(
+            application,
+            f'/ws/chat/{self.match.id}/',
+            headers=[(b'origin', b'http://localhost:5173')],
+        )
+        connected, close_code = await anon_ws.connect()
+        self.assertFalse(connected)
+        self.assertEqual(close_code, 4401)
+
+        # Invalid token rejected
+        bad_token_ws = WebsocketCommunicator(
+            application,
+            f'/ws/chat/{self.match.id}/?token=not-a-valid-jwt',
+            headers=[(b'origin', b'http://localhost:5173')],
+        )
+        connected, close_code = await bad_token_ws.connect()
+        self.assertFalse(connected)
+        self.assertEqual(close_code, 4401)
+
+        # Inactive user rejected
+        inactive_user = await database_sync_to_async(User.objects.create_user)(
+            email='inactive-fan@krikbuzz.live',
+            name='Inactive Fan',
+            password=self.password,
+            is_active=False,
+        )
+        inactive_token = str(RefreshToken.for_user(inactive_user).access_token)
+        inactive_ws = WebsocketCommunicator(
+            application,
+            f'/ws/chat/{self.match.id}/?token={inactive_token}',
+            headers=[(b'origin', b'http://localhost:5173')],
+        )
+        connected, close_code = await inactive_ws.connect()
+        self.assertFalse(connected)
+        self.assertEqual(close_code, 4401)
+
+        # Non-numeric match ID rejected
+        bad_match_ws = WebsocketCommunicator(
+            application,
+            f'/ws/chat/invalid-id/?token={self.fan_token}',
+            headers=[(b'origin', b'http://localhost:5173')],
+        )
+        connected, close_code = await bad_match_ws.connect()
+        self.assertFalse(connected)
+        self.assertEqual(close_code, 4400)
+
+        # Non-existent match ID rejected
+        missing_match_ws = WebsocketCommunicator(
+            application,
+            f'/ws/chat/999999/?token={self.fan_token}',
+            headers=[(b'origin', b'http://localhost:5173')],
+        )
+        connected, close_code = await missing_match_ws.connect()
+        self.assertFalse(connected)
+        self.assertEqual(close_code, 4404)
+
+    @patch('ai_services.moderation.urllib.request.urlopen')
+    async def test_chat_ws_blocks_direct_publishing_and_broadcasts_rest_messages_only(
+        self, mock_urlopen
+    ):
+        mock_urlopen.return_value = _gemini_json_response(True, 'Approved cheer')
+
+        fan_ws = WebsocketCommunicator(
+            application,
+            f'/ws/chat/{self.match.id}/?token={self.fan_token}',
+            headers=[(b'origin', b'http://localhost:5173')],
+        )
+        admin_ws = WebsocketCommunicator(
+            application,
+            f'/ws/chat/{self.match.id}/',
+            headers=[
+                (b'origin', b'http://localhost:5173'),
+                (b'authorization', f'Bearer {self.admin_token}'.encode('utf-8')),
+            ],
+        )
+        self.assertTrue((await fan_ws.connect())[0])
+        self.assertTrue((await admin_ws.connect())[0])
+
+        # Direct WebSocket chat publishing is rejected and never persisted or broadcast
+        await fan_ws.send_json_to({'message': 'Bypass moderation and rate limit!'})
+        ws_err = await fan_ws.receive_json_from()
+        self.assertEqual(ws_err['type'], 'error')
+        self.assertEqual(ws_err['code'], 'forbidden_action')
+        self.assertTrue(await admin_ws.receive_nothing())
+        self.assertEqual(await database_sync_to_async(ChatMessage.objects.count)(), 0)
+        self.assertEqual(mock_urlopen.call_count, 0)
+
+        # Ping still returns pong
+        await fan_ws.send_json_to({'type': 'ping'})
+        self.assertEqual(await fan_ws.receive_json_from(), {'type': 'pong'})
+
+        # REST-created moderated message persists and broadcasts to both authorized WS clients
+        self._auth_as(self.fan_token)
+        rest_res = await database_sync_to_async(self._post_chat)({'text': 'Great yorker!'})
+        self.assertEqual(rest_res.status_code, status.HTTP_201_CREATED)
+
+        fan_broadcast = await fan_ws.receive_json_from()
+        admin_broadcast = await admin_ws.receive_json_from()
+        self.assertEqual(fan_broadcast['type'], 'chat_message')
+        self.assertEqual(fan_broadcast['text'], 'Great yorker!')
+        self.assertEqual(admin_broadcast['id'], rest_res.data['id'])
+        self.assertEqual(admin_broadcast['text'], 'Great yorker!')
+
+        await fan_ws.disconnect()
+        await admin_ws.disconnect()

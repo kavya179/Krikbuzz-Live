@@ -4,6 +4,7 @@ Mocks Gemini HTTP calls so tests are deterministic and offline-safe.
 """
 
 from datetime import timedelta
+import io
 import json
 import urllib.error
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from channels.db import database_sync_to_async
 from channels.testing import WebsocketCommunicator
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.db import connections
 from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
@@ -69,6 +71,7 @@ class AiCommentaryAndAskMatchTests(TransactionTestCase):
     """Tests for async AI commentary generation and POST /api/matches/{id}/ask/."""
 
     def setUp(self):
+        cache.clear()
         self.api_client = APIClient()
         self.password = 'CricketAI#2026'
         self.admin_user = User.objects.create_superuser(
@@ -102,9 +105,11 @@ class AiCommentaryAndAskMatchTests(TransactionTestCase):
 
         self.balls_url = reverse('match-balls', kwargs={'match_id': self.match.id})
         self.ask_url = reverse('match-ask', kwargs={'match_id': self.match.id})
+        self.summary_url = reverse('match-summary', kwargs={'match_id': self.match.id})
 
     async def asyncTearDown(self):
         await database_sync_to_async(wait_for_commentary_tasks)()
+        await database_sync_to_async(cache.clear)()
         await database_sync_to_async(connections.close_all)()
         await super().asyncTearDown()
 
@@ -137,6 +142,8 @@ class AiCommentaryAndAskMatchTests(TransactionTestCase):
             delivery.commentary,
             'India move to 4/0 in 0.1 overs with four runs off the first legal delivery.',
         )
+        self.assertEqual(res.data['delivery']['commentary_status'], BallDelivery.CommentaryStatus.PENDING)
+        self.assertEqual(delivery.commentary_status, BallDelivery.CommentaryStatus.READY)
 
         # Ensure Gemini prompt included factual delivery/scoreboard data and key was sent via header
         called_req = mock_urlopen.call_args[0][0]
@@ -174,6 +181,13 @@ class AiCommentaryAndAskMatchTests(TransactionTestCase):
             pk=res.data['delivery']['id']
         )
         self.assertEqual(delivery.commentary, '')
+        self.assertEqual(delivery.commentary_status, BallDelivery.CommentaryStatus.FAILED)
+
+        # Commentary failure also sends failed status event so client stops pending spinner
+        comm_ev = await ws.receive_json_from()
+        self.assertEqual(comm_ev['type'], 'commentary')
+        self.assertEqual(comm_ev['delivery_id'], delivery.id)
+        self.assertEqual(comm_ev['commentary_status'], BallDelivery.CommentaryStatus.FAILED)
 
         await ws.disconnect()
 
@@ -245,7 +259,176 @@ class AiCommentaryAndAskMatchTests(TransactionTestCase):
         self.assertEqual(res_err.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
         self.assertNotIn('test-gemini-phase7-key', json.dumps(res_err.data))
 
-        # Missing Gemini API key -> 503
+        # Missing Gemini API key -> 503 missing_api_key
         with override_settings(GEMINI_API_KEY=''):
             res_nokey = self._post_ask({'question': 'What is the score?'})
             self.assertEqual(res_nokey.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+            self.assertEqual(res_nokey.data['code'], 'missing_api_key')
+
+        # Invalid API key (400 INVALID_ARGUMENT) -> 503 invalid_api_key
+        mock_urlopen.side_effect = urllib.error.HTTPError(
+            url='https://generativelanguage.googleapis.com',
+            code=400,
+            msg='Bad Request',
+            hdrs=None,
+            fp=io.BytesIO(json.dumps({'error': {'message': 'API key not valid.', 'status': 'INVALID_ARGUMENT'}}).encode('utf-8')),
+        )
+        res_badkey = self._post_ask({'question': 'What is the score?'})
+        self.assertEqual(res_badkey.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(res_badkey.data['code'], 'invalid_api_key')
+        self.assertNotIn('test-gemini-phase7-key', json.dumps(res_badkey.data))
+
+        # Quota limit (429) -> 429 quota_exceeded
+        mock_urlopen.side_effect = urllib.error.HTTPError(
+            url='https://generativelanguage.googleapis.com',
+            code=429,
+            msg='Too Many Requests',
+            hdrs=None,
+            fp=io.BytesIO(json.dumps({'error': {'message': 'Quota exceeded.', 'status': 'RESOURCE_EXHAUSTED'}}).encode('utf-8')),
+        )
+        res_quota = self._post_ask({'question': 'What is the score?'})
+        self.assertEqual(res_quota.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(res_quota.data['code'], 'quota_exceeded')
+
+    @patch('ai_services.client.urllib.request.urlopen')
+    def test_match_summary_handles_insufficient_data_caching_refresh_and_failures(self, mock_urlopen):
+        # 1. Zero deliveries -> available=False without calling Gemini
+        self._auth_as(None)
+        empty_res = self.api_client.get(self.summary_url)
+        self.assertEqual(empty_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(empty_res.data['available'])
+        self.assertEqual(mock_urlopen.call_count, 0)
+
+        # Record ball 1 with manual commentary
+        with override_settings(GEMINI_API_KEY=''):
+            self._post_ball({'runs': 4, 'commentary': 'Four off ball 1.'})
+
+        summary_payload = {
+            'innings_overview': 'India are 4/0 in 0.1 overs.',
+            'batting_performance': 'India scored 4 runs with 1 boundary.',
+            'bowling_performance': 'Australia bowled 1 delivery for 4 runs.',
+            'important_wickets': 'No wickets have fallen yet.',
+            'match_situation': 'India off to a solid start in 1st innings.',
+            'highlights': ['Four on ball 1', 'Run rate 24.00', 'Zero extras'],
+        }
+        mock_urlopen.return_value = _gemini_text_response(summary_payload)
+
+        # 2. First GET generates and caches summary
+        self._auth_as(None)
+        first_res = self.api_client.get(self.summary_url)
+        self.assertEqual(first_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(first_res.data['available'])
+        self.assertFalse(first_res.data['cached'])
+        self.assertEqual(first_res.data['latest_seq'], 1)
+        self.assertEqual(len(first_res.data['summary']['highlights']), 3)
+        self.assertEqual(mock_urlopen.call_count, 1)
+
+        # 3. Repeat GET and POST with same match data reuse cache (no extra Gemini call)
+        cached_get = self.api_client.get(self.summary_url)
+        self.assertEqual(cached_get.status_code, status.HTTP_200_OK)
+        self.assertTrue(cached_get.data['cached'])
+        self.assertEqual(mock_urlopen.call_count, 1)
+
+        self._auth_as(self.fan_token)
+        cached_post = self.api_client.post(self.summary_url, {}, format='json')
+        self.assertEqual(cached_post.status_code, status.HTTP_200_OK)
+        self.assertTrue(cached_post.data['cached'])
+        self.assertEqual(mock_urlopen.call_count, 1)
+
+        # 4. Recording a new ball invalidates cache key and refreshes summary
+        with override_settings(GEMINI_API_KEY=''):
+            self._post_ball({'runs': 0, 'is_wicket': True, 'commentary': 'Clean bowled!'})
+
+        updated_payload = {
+            **summary_payload,
+            'innings_overview': 'India are 4/1 in 0.2 overs.',
+            'important_wickets': '1st wicket fell on ball 2 (Clean bowled!).',
+        }
+        mock_urlopen.return_value = _gemini_text_response(updated_payload)
+
+        self._auth_as(self.fan_token)
+        refreshed_res = self.api_client.post(self.summary_url, {}, format='json')
+        self.assertEqual(refreshed_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(refreshed_res.data['cached'])
+        self.assertEqual(refreshed_res.data['latest_seq'], 2)
+        self.assertEqual(mock_urlopen.call_count, 2)
+
+        # 5. Missing GEMINI_API_KEY on uncached sequence returns 503 missing_api_key
+        with override_settings(GEMINI_API_KEY=''):
+            self._post_ball({'runs': 1, 'commentary': 'Single taken.'})
+            res_missing = self.api_client.get(self.summary_url)
+            self.assertEqual(res_missing.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+            self.assertEqual(res_missing.data['code'], 'missing_api_key')
+
+    @override_settings(GEMINI_API_KEY='test-gemini-key')
+    @patch('ai_services.client.urllib.request.urlopen')
+    def test_delivery_batsman_bowler_persisted_serialized_and_passed_to_commentary(self, mock_urlopen):
+        mock_urlopen.return_value = _gemini_text_response({
+            'commentary': 'Starc bowls full and Kohli drives cleanly for four.'
+        })
+        res = self._post_ball({
+            'runs': 4,
+            'batsman': 'Virat Kohli',
+            'bowler': 'Mitchell Starc',
+        })
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['delivery']['batsman'], 'Virat Kohli')
+        self.assertEqual(res.data['delivery']['bowler'], 'Mitchell Starc')
+        wait_for_commentary_tasks(timeout=5.0)
+
+        delivery = BallDelivery.objects.get(pk=res.data['delivery']['id'])
+        self.assertEqual(delivery.commentary_status, BallDelivery.CommentaryStatus.READY)
+        self.assertIn('Kohli', delivery.commentary)
+
+        req_body = json.loads(mock_urlopen.call_args[0][0].data.decode('utf-8'))
+        prompt_text = req_body['contents'][0]['parts'][0]['text']
+        self.assertIn('Virat Kohli', prompt_text)
+        self.assertIn('Mitchell Starc', prompt_text)
+
+        balls_res = self.api_client.get(f'{self.balls_url}?since=0')
+        self.assertEqual(balls_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(balls_res.data[0]['batsman'], 'Virat Kohli')
+        self.assertEqual(balls_res.data[0]['bowler'], 'Mitchell Starc')
+
+    @override_settings(GEMINI_API_KEY='test-gemini-key')
+    @patch('ai_services.client.urllib.request.urlopen')
+    def test_completed_match_ask_and_ai_summary_work_with_stored_data(self, mock_urlopen):
+        with override_settings(GEMINI_API_KEY=''):
+            self._post_ball({'runs': 6, 'batsman': 'Rohit Sharma', 'bowler': 'Josh Hazlewood', 'commentary': 'Six!'})
+
+        Innings.objects.create(
+            match=self.match,
+            batting_team='Australia',
+            bowling_team='India',
+            innings_number=2,
+        )
+        self.match.status = Match.Status.COMPLETED
+        self.match.save(update_fields=['status'])
+
+        mock_urlopen.side_effect = [
+            _gemini_text_response({'answer': 'India won by 6 run(s) after scoring 6/0 in innings 1.'}),
+            _gemini_text_response({
+                'innings_overview': 'India finished 6/0; Australia finished 0/0.',
+                'batting_performance': 'India hit 1 six for 6 runs.',
+                'bowling_performance': 'Australia bowled 0.1 overs cleanly.',
+                'important_wickets': 'No wickets fell.',
+                'match_situation': 'Completed match — India won by 6 run(s).',
+                'highlights': ['India scored 6 off 1 ball.', 'Australia did not score.', 'India won by 6 runs.'],
+            }),
+        ]
+
+        self._auth_as(self.fan_token)
+        ask_res = self.api_client.post(
+            reverse('match-ask', kwargs={'match_id': self.match.id}),
+            {'question': 'Who won the completed match?'},
+            format='json',
+        )
+        self.assertEqual(ask_res.status_code, status.HTTP_200_OK)
+        self.assertIn('India won', ask_res.data['answer'])
+        ask_prompt = json.loads(mock_urlopen.call_args_list[0][0][0].data.decode('utf-8'))['contents'][0]['parts'][0]['text']
+        self.assertIn('India won by 6 run(s)', ask_prompt)
+
+        sum_res = self.api_client.get(self.summary_url)
+        self.assertEqual(sum_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(sum_res.data['available'])
+        self.assertIn('Completed match', sum_res.data['summary']['match_situation'])

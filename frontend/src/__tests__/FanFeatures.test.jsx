@@ -339,6 +339,7 @@ describe('Phase 9.2: Fan Features Integration', () => {
       ws.url.includes('/ws/chat/12/')
     );
     expect(chatWs).toBeTruthy();
+    expect(chatWs.url).toContain('token=fan-access');
 
     act(() => {
       chatWs.open();

@@ -61,3 +61,52 @@ def broadcast_ball_event(match_id: int, payload: dict) -> None:
             'payload': payload,
         },
     )
+
+
+def build_match_status_event_payload(match, innings=None, *, result: str | None = None) -> dict:
+    """Build a standardized WebSocket match status update event payload."""
+    resolved_innings = innings or match.current_innings
+    scoreboard = (
+        build_scoreboard_payload(match, resolved_innings)
+        if resolved_innings is not None
+        else None
+    )
+    payload = {
+        'type': 'match_status',
+        'match_id': match.id,
+        'status': match.status,
+        'scoreboard': scoreboard,
+    }
+    if result:
+        payload['result'] = result
+    return payload
+
+
+def broadcast_match_status_event(match_id: int, payload: dict) -> None:
+    """Broadcast a committed match status change to all WebSocket clients watching this match."""
+    channel_layer = get_channel_layer()
+    if channel_layer is None:
+        return
+
+    async_to_sync(channel_layer.group_send)(
+        match_group_name(match_id),
+        {
+            'type': 'match.status',
+            'payload': payload,
+        },
+    )
+
+
+def broadcast_ball_commentary_event(match_id: int, payload: dict) -> None:
+    """Broadcast asynchronous AI ball commentary updates to connected match viewers."""
+    channel_layer = get_channel_layer()
+    if channel_layer is None:
+        return
+
+    async_to_sync(channel_layer.group_send)(
+        match_group_name(match_id),
+        {
+            'type': 'match.commentary',
+            'payload': payload,
+        },
+    )

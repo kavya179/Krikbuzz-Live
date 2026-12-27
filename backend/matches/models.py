@@ -6,6 +6,17 @@ from django.core.exceptions import ValidationError
 from django.db import models
 
 
+def compute_innings_result(innings1, innings2) -> str:
+    """Compute official match result text from two completed innings totals."""
+    if innings2.total_runs > innings1.total_runs:
+        wickets_remaining = max(0, 10 - innings2.wickets)
+        return f'{innings2.batting_team} won by {wickets_remaining} wicket(s)'
+    if innings1.total_runs > innings2.total_runs:
+        margin = innings1.total_runs - innings2.total_runs
+        return f'{innings1.batting_team} won by {margin} run(s)'
+    return 'Match tied'
+
+
 class Match(models.Model):
     """Represents a cricket fixture and its current live state."""
 
@@ -43,6 +54,19 @@ class Match(models.Model):
             raise ValidationError('team_a and team_b must be different teams.')
         if self.current_innings and self.current_innings.match_id != self.id:
             raise ValidationError('current_innings must belong to this match.')
+
+    @property
+    def result(self) -> str | None:
+        """Return computed match result summary for completed matches with two innings."""
+        if self.status != self.Status.COMPLETED:
+            return None
+        innings_list = sorted(
+            self.innings.all(),
+            key=lambda inn: (inn.innings_number, inn.id),
+        )
+        if len(innings_list) < 2:
+            return None
+        return compute_innings_result(innings_list[0], innings_list[1])
 
     def __str__(self):
         return f'{self.team_a} vs {self.team_b} ({self.status})'
@@ -101,6 +125,12 @@ class BallDelivery(models.Model):
         BYE = 'bye', 'Bye'
         LEG_BYE = 'leg_bye', 'Leg Bye'
 
+    class CommentaryStatus(models.TextChoices):
+        NONE = 'none', 'None'
+        PENDING = 'pending', 'Pending'
+        READY = 'ready', 'Ready'
+        FAILED = 'failed', 'Failed'
+
     ILLEGAL_EXTRA_TYPES = (ExtraType.WIDE, ExtraType.NO_BALL)
 
     match = models.ForeignKey(
@@ -126,7 +156,14 @@ class BallDelivery(models.Model):
     )
     is_wicket = models.BooleanField(default=False)
     wicket_details = models.JSONField(null=True, blank=True)
+    batsman = models.CharField(max_length=120, blank=True, default='')
+    bowler = models.CharField(max_length=120, blank=True, default='')
     commentary = models.TextField(blank=True, default='')
+    commentary_status = models.CharField(
+        max_length=16,
+        choices=CommentaryStatus.choices,
+        default=CommentaryStatus.NONE,
+    )
     scoreboard_snapshot = models.JSONField(null=True, blank=True)
     timestamp = models.DateTimeField(auto_now_add=True)
 

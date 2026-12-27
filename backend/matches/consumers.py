@@ -28,7 +28,10 @@ class LiveMatchConsumer(AsyncWebsocketConsumer):
         self.match_id = None
         self.replay_in_progress = True
         self.buffered_live_events = []
+        self.buffered_status_events = []
+        self.buffered_commentary_events = []
         self.last_sent_seq = 0
+        self.last_broadcast_status = None
 
         raw_query = self.scope.get('query_string', b'').decode('utf-8', errors='replace')
         params = parse_qs(raw_query, keep_blank_values=True)
@@ -82,14 +85,29 @@ class LiveMatchConsumer(AsyncWebsocketConsumer):
                 await self.send(text_data=json.dumps(event_payload))
                 self.last_sent_seq = seq
 
-        while self.buffered_live_events:
-            pending = sorted(self.buffered_live_events, key=lambda item: item['seq'])
-            self.buffered_live_events.clear()
-            for event_payload in pending:
-                seq = event_payload['seq']
-                if seq > self.last_sent_seq:
-                    await self.send(text_data=json.dumps(event_payload))
-                    self.last_sent_seq = seq
+        while (
+            self.buffered_live_events
+            or self.buffered_status_events
+            or self.buffered_commentary_events
+        ):
+            if self.buffered_live_events:
+                pending = sorted(self.buffered_live_events, key=lambda item: item['seq'])
+                self.buffered_live_events.clear()
+                for event_payload in pending:
+                    seq = event_payload['seq']
+                    if seq > self.last_sent_seq:
+                        await self.send(text_data=json.dumps(event_payload))
+                        self.last_sent_seq = seq
+            if self.buffered_commentary_events:
+                pending_commentary = list(self.buffered_commentary_events)
+                self.buffered_commentary_events.clear()
+                for comm_payload in pending_commentary:
+                    await self.send(text_data=json.dumps(comm_payload))
+            if self.buffered_status_events:
+                pending_statuses = list(self.buffered_status_events)
+                self.buffered_status_events.clear()
+                for status_payload in pending_statuses:
+                    await self._emit_match_status(status_payload)
 
         self.replay_in_progress = False
 
@@ -147,6 +165,44 @@ class LiveMatchConsumer(AsyncWebsocketConsumer):
             return
 
         self.last_sent_seq = seq
+        await self.send(text_data=json.dumps(payload))
+
+    async def match_status(self, event):
+        """Handle committed match status broadcasts (e.g. completed) from the channel layer."""
+        payload = event.get('payload')
+        if not isinstance(payload, dict) or 'status' not in payload:
+            return
+
+        if getattr(self, 'replay_in_progress', False):
+            if not hasattr(self, 'buffered_status_events'):
+                self.buffered_status_events = []
+            self.buffered_status_events.append(payload)
+            return
+
+        await self._emit_match_status(payload)
+
+    async def _emit_match_status(self, payload: dict):
+        next_status = payload.get('status')
+        if (
+            next_status == Match.Status.COMPLETED
+            and getattr(self, 'last_broadcast_status', None) == Match.Status.COMPLETED
+        ):
+            return
+        self.last_broadcast_status = next_status
+        await self.send(text_data=json.dumps(payload))
+
+    async def match_commentary(self, event):
+        """Handle asynchronous AI ball commentary updates from the channel layer."""
+        payload = event.get('payload')
+        if not isinstance(payload, dict) or 'delivery_id' not in payload:
+            return
+
+        if getattr(self, 'replay_in_progress', False):
+            if not hasattr(self, 'buffered_commentary_events'):
+                self.buffered_commentary_events = []
+            self.buffered_commentary_events.append(payload)
+            return
+
         await self.send(text_data=json.dumps(payload))
 
     async def _send_error(self, code: str, detail: str):

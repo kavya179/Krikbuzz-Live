@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MatchCardSkeleton } from '../components/Loading';
+import { useAuth } from '../context/useAuth';
 import {
   checkBackendHealth,
   fetchMatches,
+  fetchMyPredictionSummary,
   fetchRealMatches,
 } from '../services/api';
 
@@ -150,6 +152,9 @@ function RealMatchCard({ match, horizontal = false }) {
 }
 
 export default function HomePage() {
+  const { user, isAuthenticated } = useAuth();
+  const isFan = isAuthenticated && user?.role === 'fan';
+
   const [health, setHealth] = useState({ loading: true, ok: false, label: '' });
   const [statusFilter, setStatusFilter] = useState('all');
   const [reloadKey, setReloadKey] = useState(0);
@@ -165,6 +170,7 @@ export default function HomePage() {
     items: [],
     attribution: 'Powered by SportScore',
   });
+  const [fanSummary, setFanSummary] = useState(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -240,6 +246,23 @@ export default function HomePage() {
 
     return () => controller.abort();
   }, [statusFilter, realReloadKey]);
+
+  useEffect(() => {
+    if (!isFan) return undefined;
+    const controller = new AbortController();
+
+    fetchMyPredictionSummary(controller.signal)
+      .then((data) => {
+        if (data?.summary) {
+          setFanSummary(data.summary);
+        }
+      })
+      .catch(() => {
+        // Silently ignore if summary endpoint is unmocked in isolated UI tests.
+      });
+
+    return () => controller.abort();
+  }, [isFan]);
 
   function handleFilterChange(nextStatus) {
     setMatchesState((prev) => ({ ...prev, loading: true, error: '' }));
@@ -335,6 +358,96 @@ export default function HomePage() {
           </span>
         </div>
       </section>
+
+      {/* Logged-in Fan Hub ("Play & Predict") vs Visitor Callout */}
+      {isAuthenticated ? (
+        <section className="rounded-lg border border-[#B7E1CD] bg-white p-4 shadow-xs sm:px-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#007A4D]">
+                {isFan ? `Play & Predict — ${user.name}` : `Signed In — ${user.name}`}
+              </span>
+              {isFan ? (
+                <div className="mt-1 flex flex-wrap items-center gap-4 text-xs text-slate-700">
+                  <span>
+                    Points:{' '}
+                    <strong className="font-mono text-sm text-[#006B44]">
+                      {fanSummary ? fanSummary.total_points : 0} pts
+                    </strong>
+                  </span>
+                  <span>
+                    Accuracy:{' '}
+                    <strong className="font-mono text-sm text-slate-900">
+                      {fanSummary ? fanSummary.accuracy : 0}%
+                    </strong>
+                  </span>
+                  <span>
+                    Picks:{' '}
+                    <strong className="font-mono text-slate-900">
+                      {fanSummary ? fanSummary.correct_predictions : 0}/
+                      {fanSummary ? fanSummary.scored_predictions : 0}
+                    </strong>
+                  </span>
+                </div>
+              ) : (
+                <p className="mt-1 text-xs text-slate-600">
+                  Manage fixtures and simulations from the Admin Dashboard or test your cricket knowledge.
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {user?.role === 'admin' && (
+                <Link
+                  to="/admin"
+                  className="rounded bg-[#007A4D] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#00633E]"
+                >
+                  Open Admin Dashboard
+                </Link>
+              )}
+              <Link
+                to="/leaderboard"
+                className="rounded border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:border-[#007A4D] hover:text-[#007A4D]"
+              >
+                Leaderboard
+              </Link>
+              <Link
+                to="/profile"
+                className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                My Profile
+              </Link>
+            </div>
+          </div>
+        </section>
+      ) : (
+        <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs sm:px-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#007A4D]">
+                Fan Arena • Play &amp; Predict
+              </span>
+              <p className="mt-0.5 text-xs text-slate-600">
+                Sign in to predict upcoming deliveries (+10 pts), compete on the leaderboard, join live match chat, and ask AI insights inside any match.
+              </p>
+            </div>
+            <div className="flex shrink-0 gap-2">
+              <Link
+                to="/leaderboard"
+                className="rounded border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                Leaderboard
+              </Link>
+              <Link
+                to="/login"
+                className="rounded bg-[#007A4D] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#00633E]"
+              >
+                Sign In to Play
+              </Link>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Real SportScore Matches Section */}
       <section className="space-y-4">
@@ -483,7 +596,7 @@ export default function HomePage() {
                 </div>
 
                 <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-500">
-                  <span>{formatMatchTime(match.start_time)}</span>
+                  <span>{match.result || formatMatchTime(match.start_time)}</span>
                   {match.current_innings ? (
                     <span className="font-mono font-medium tabular-nums text-[#007A4D]">
                       Innings {match.current_innings.innings_number} • RR{' '}

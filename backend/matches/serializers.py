@@ -2,6 +2,7 @@
 Serializers for matches, innings, and ball deliveries.
 """
 
+from django.conf import settings
 from django.db import transaction
 from rest_framework import serializers
 
@@ -94,6 +95,7 @@ class MatchListSerializer(serializers.ModelSerializer):
 
     current_innings = InningsSerializer(read_only=True)
     innings = InningsSerializer(many=True, read_only=True)
+    result = serializers.ReadOnlyField()
 
     class Meta:
         model = Match
@@ -104,6 +106,7 @@ class MatchListSerializer(serializers.ModelSerializer):
             'status',
             'venue',
             'start_time',
+            'result',
             'current_innings',
             'innings',
         )
@@ -114,6 +117,7 @@ class MatchDetailSerializer(serializers.ModelSerializer):
 
     current_innings = InningsSerializer(read_only=True)
     innings = InningsSerializer(many=True, read_only=True)
+    result = serializers.ReadOnlyField()
 
     class Meta:
         model = Match
@@ -124,6 +128,7 @@ class MatchDetailSerializer(serializers.ModelSerializer):
             'status',
             'venue',
             'start_time',
+            'result',
             'current_innings',
             'innings',
             'created_at',
@@ -184,6 +189,7 @@ class BallDeliverySerializer(serializers.ModelSerializer):
             'innings',
             'innings_number',
             'sequence_number',
+            'match_sequence',
             'over_number',
             'ball_number',
             'runs',
@@ -192,7 +198,10 @@ class BallDeliverySerializer(serializers.ModelSerializer):
             'is_legal_delivery',
             'is_wicket',
             'wicket_details',
+            'batsman',
+            'bowler',
             'commentary',
+            'commentary_status',
             'timestamp',
         )
         read_only_fields = fields
@@ -213,6 +222,8 @@ class BallDeliveryCreateSerializer(serializers.Serializer):
     )
     is_wicket = serializers.BooleanField(default=False)
     wicket_details = serializers.JSONField(required=False, allow_null=True)
+    batsman = serializers.CharField(max_length=120, required=False, allow_blank=True, default='')
+    bowler = serializers.CharField(max_length=120, required=False, allow_blank=True, default='')
     commentary = serializers.CharField(required=False, allow_blank=True, default='')
 
     def validate(self, attrs):
@@ -322,6 +333,16 @@ class BallDeliveryCreateSerializer(serializers.Serializer):
 
             scoreboard_snapshot = build_scoreboard_payload(locked_match, innings)
 
+            manual_commentary = validated_data.get('commentary', '')
+            has_manual_commentary = bool(manual_commentary.strip())
+            has_gemini_key = bool((getattr(settings, 'GEMINI_API_KEY', '') or '').strip())
+            if has_manual_commentary:
+                initial_commentary_status = BallDelivery.CommentaryStatus.READY
+            elif has_gemini_key:
+                initial_commentary_status = BallDelivery.CommentaryStatus.PENDING
+            else:
+                initial_commentary_status = BallDelivery.CommentaryStatus.NONE
+
             delivery = BallDelivery.objects.create(
                 match=locked_match,
                 innings=innings,
@@ -334,7 +355,10 @@ class BallDeliveryCreateSerializer(serializers.Serializer):
                 extra_type=extra_type,
                 is_wicket=validated_data['is_wicket'],
                 wicket_details=validated_data.get('wicket_details'),
-                commentary=validated_data.get('commentary', ''),
+                batsman=validated_data.get('batsman', '').strip(),
+                bowler=validated_data.get('bowler', '').strip(),
+                commentary=manual_commentary,
+                commentary_status=initial_commentary_status,
                 scoreboard_snapshot=scoreboard_snapshot,
             )
 

@@ -4,6 +4,7 @@ import ProtectedRoute from './components/ProtectedRoute';
 import { AuthProvider } from './context/AuthContext';
 import AdminDashboardPage from './pages/AdminDashboardPage';
 import HomePage from './pages/HomePage';
+import LeaderboardPage from './pages/LeaderboardPage';
 import LoginPage from './pages/LoginPage';
 import MatchDetailsPage from './pages/MatchDetailsPage';
 import ProfilePage from './pages/ProfilePage';
@@ -20,6 +21,7 @@ export default function App() {
           <Route path="/signup" element={<SignupPage />} />
           <Route path="/matches/real/:slug" element={<RealMatchDetailsPage />} />
           <Route path="/matches/:matchId" element={<MatchDetailsPage />} />
+          <Route path="/leaderboard" element={<LeaderboardPage />} />
           <Route
             path="/admin"
             element={

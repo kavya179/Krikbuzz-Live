@@ -7,7 +7,11 @@ import time
 
 from django.db import transaction
 
-from matches.models import BallDelivery, Innings, Match
+from matches.models import BallDelivery, Innings, Match, compute_innings_result
+from matches.realtime import (
+    broadcast_match_status_event,
+    build_match_status_event_payload,
+)
 from matches.serializers import (
     BallDeliveryCreateSerializer,
     InningsCreateSerializer,
@@ -122,13 +126,7 @@ def _simulate_innings(
 
 
 def _build_match_result(innings1: Innings, innings2: Innings) -> str:
-    if innings2.total_runs > innings1.total_runs:
-        wickets_remaining = max(0, 10 - innings2.wickets)
-        return f'{innings2.batting_team} won by {wickets_remaining} wicket(s)'
-    if innings1.total_runs > innings2.total_runs:
-        margin = innings1.total_runs - innings2.total_runs
-        return f'{innings1.batting_team} won by {margin} run(s)'
-    return 'Match tied'
+    return compute_innings_result(innings1, innings2)
 
 
 def simulate_match(
@@ -185,15 +183,28 @@ def simulate_match(
 
         innings1.refresh_from_db()
         innings2.refresh_from_db()
-
-        match.status = Match.Status.COMPLETED
-        match.current_innings = innings2
-        match.save(update_fields=['status', 'current_innings', 'updated_at'])
-
         result_text = _build_match_result(innings1, innings2)
+
+        with transaction.atomic():
+            locked_match = Match.objects.select_for_update().get(pk=match.id)
+            already_completed = locked_match.status == Match.Status.COMPLETED
+            locked_match.status = Match.Status.COMPLETED
+            locked_match.current_innings = innings2
+            locked_match.save(update_fields=['status', 'current_innings', 'updated_at'])
+
+            if not already_completed:
+                status_payload = build_match_status_event_payload(
+                    locked_match,
+                    innings2,
+                    result=result_text,
+                )
+                transaction.on_commit(
+                    lambda: broadcast_match_status_event(locked_match.id, status_payload)
+                )
+
         return {
             'match_id': match.id,
-            'status': match.status,
+            'status': Match.Status.COMPLETED,
             'overs_per_innings': overs_per_innings,
             'deliveries_simulated': total_deliveries,
             'result': result_text,

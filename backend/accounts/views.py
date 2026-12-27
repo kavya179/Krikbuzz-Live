@@ -5,6 +5,7 @@ Authentication API views for signup, login, and user profile.
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -25,6 +26,8 @@ class SignupView(APIView):
     """Register a new fan user and return JWT tokens + user details."""
 
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth_signup'
 
     def post(self, request):
         serializer = SignupSerializer(data=request.data)
@@ -37,6 +40,8 @@ class LoginView(APIView):
     """Authenticate an existing user with email and password."""
 
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth_login'
 
     def post(self, request):
         serializer = LoginSerializer(

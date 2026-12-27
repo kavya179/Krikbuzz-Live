@@ -15,6 +15,7 @@ from ai_services.client import (
     GeminiServiceError,
     call_gemini_json,
 )
+from matches.realtime import broadcast_ball_commentary_event
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,8 @@ def build_commentary_context(delivery, match, innings, scoreboard: dict) -> dict
         'delivery': {
             'over_number': delivery.over_number,
             'ball_number': delivery.ball_number,
+            'batsman': delivery.batsman or None,
+            'bowler': delivery.bowler or None,
             'runs': delivery.runs,
             'extras': delivery.extras,
             'extra_type': delivery.extra_type,
@@ -67,7 +70,7 @@ def build_commentary_context(delivery, match, innings, scoreboard: dict) -> dict
     }
 
 
-def generate_ball_commentary(context_data: dict, timeout: float = 5.0) -> str:
+def generate_ball_commentary(context_data: dict, timeout: float = 8.0) -> str:
     """Call Gemini synchronously to produce one short grounded commentary line."""
     data = call_gemini_json(
         _build_commentary_prompt(context_data),
@@ -85,13 +88,53 @@ def _generate_and_persist_commentary(delivery_id: int, context_data: dict) -> No
 
     try:
         commentary_line = generate_ball_commentary(context_data)
-        BallDelivery.objects.filter(pk=delivery_id, commentary='').update(
-            commentary=commentary_line
+        updated = BallDelivery.objects.filter(pk=delivery_id, commentary='').update(
+            commentary=commentary_line,
+            commentary_status=BallDelivery.CommentaryStatus.READY,
         )
+        if updated:
+            row = (
+                BallDelivery.objects.filter(pk=delivery_id)
+                .values('match_id', 'match_sequence')
+                .first()
+            )
+            if row:
+                broadcast_ball_commentary_event(
+                    row['match_id'],
+                    {
+                        'type': 'commentary',
+                        'delivery_id': delivery_id,
+                        'match_sequence': row['match_sequence'],
+                        'commentary': commentary_line,
+                        'commentary_status': BallDelivery.CommentaryStatus.READY,
+                    },
+                )
     except (GeminiServiceError, GeminiSafetyBlockedError) as exc:
         logger.debug('Skipped AI commentary for delivery %s: %s', delivery_id, exc)
+        BallDelivery.objects.filter(pk=delivery_id, commentary='').update(
+            commentary_status=BallDelivery.CommentaryStatus.FAILED,
+        )
+        row = (
+            BallDelivery.objects.filter(pk=delivery_id)
+            .values('match_id', 'match_sequence')
+            .first()
+        )
+        if row:
+            broadcast_ball_commentary_event(
+                row['match_id'],
+                {
+                    'type': 'commentary',
+                    'delivery_id': delivery_id,
+                    'match_sequence': row['match_sequence'],
+                    'commentary': '',
+                    'commentary_status': BallDelivery.CommentaryStatus.FAILED,
+                },
+            )
     except Exception:
         logger.exception('Unexpected error generating AI commentary for delivery %s', delivery_id)
+        BallDelivery.objects.filter(pk=delivery_id, commentary='').update(
+            commentary_status=BallDelivery.CommentaryStatus.FAILED,
+        )
     finally:
         connections.close_all()
 

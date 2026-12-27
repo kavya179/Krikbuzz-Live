@@ -7,3 +7,4 @@ channels-redis==4.3.0
 daphne==4.2.3
 psycopg[binary]==3.3.11
 python-dotenv==1.2.4
+whitenoise==6.12.0

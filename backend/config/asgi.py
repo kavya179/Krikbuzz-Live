@@ -16,13 +16,16 @@ os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
 # Initialize Django ASGI application before importing routing/consumers.
 django_asgi_app = get_asgi_application()
 
+from accounts.middleware import JwtAuthMiddleware  # noqa: E402
 from config.routing import websocket_urlpatterns  # noqa: E402
 
 application = ProtocolTypeRouter({
     'http': django_asgi_app,
     'websocket': AllowedHostsOriginValidator(
         AuthMiddlewareStack(
-            URLRouter(websocket_urlpatterns)
+            JwtAuthMiddleware(
+                URLRouter(websocket_urlpatterns)
+            )
         )
     ),
 })

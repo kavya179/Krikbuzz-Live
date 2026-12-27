@@ -62,6 +62,9 @@ export default function Navbar() {
           <NavLink to="/" end className={navLinkClass}>
             Match Centre
           </NavLink>
+          <NavLink to="/leaderboard" className={navLinkClass}>
+            Leaderboard
+          </NavLink>
 
           {isAuthenticated ? (
             <>
@@ -115,6 +118,13 @@ export default function Navbar() {
               onClick={() => setMenuOpen(false)}
             >
               Match Centre
+            </NavLink>
+            <NavLink
+              to="/leaderboard"
+              className={mobileNavLinkClass}
+              onClick={() => setMenuOpen(false)}
+            >
+              Leaderboard
             </NavLink>
 
             {isAuthenticated ? (

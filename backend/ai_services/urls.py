@@ -1,5 +1,5 @@
 """
-URL routing for AI services app (Gemini integration planned in later phase).
+URL routing for AI services app (`/api/ai/`).
 """
 
 from django.urls import path

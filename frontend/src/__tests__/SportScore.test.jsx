@@ -241,6 +241,9 @@ describe('SportScore Cricket API Integration', () => {
         )
       ).toBeInTheDocument();
     });
+    expect(screen.getByRole('heading', { name: /Predict the Next Delivery/i })).toBeInTheDocument();
+    expect(screen.getByText(/so next-ball predictions are disabled/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'No-ball' })).toBeDisabled();
   });
 
   it('renders provider ball-by-ball deliveries on RealMatchDetailsPage when supplied', async () => {

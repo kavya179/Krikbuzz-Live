@@ -3,7 +3,10 @@ import { Link, useParams } from 'react-router-dom';
 import Loading from '../components/Loading';
 import AskMatchPanel from '../components/match/AskMatchPanel';
 import ChatPanel from '../components/match/ChatPanel';
+import MatchSummaryPanel from '../components/match/MatchSummaryPanel';
+import NextDeliveryPredictionPanel from '../components/match/NextDeliveryPredictionPanel';
 import PredictionsPanel from '../components/match/PredictionsPanel';
+import ScorecardPanel from '../components/match/ScorecardPanel';
 import {
   buildMatchWebSocketUrl,
   fetchMatchBalls,
@@ -12,9 +15,11 @@ import {
 
 const TABS = [
   { id: 'commentary', label: 'Commentary' },
+  { id: 'scorecard', label: 'Scorecard' },
+  { id: 'summary', label: 'AI Match Summary' },
+  { id: 'ask', label: 'Ask the Match' },
   { id: 'predictions', label: 'Predictions & Leaderboard' },
   { id: 'chat', label: 'Live Chat' },
-  { id: 'ask', label: 'Ask the Match' },
 ];
 
 const WS_BADGE_STYLES = {
@@ -40,6 +45,27 @@ const WS_BADGE_STYLES = {
   },
 };
 
+function getDeliveryMatchSequence(delivery) {
+  if (typeof delivery?.match_sequence === 'number') {
+    return delivery.match_sequence;
+  }
+  if (typeof delivery?.sequence_number === 'number') {
+    return delivery.sequence_number;
+  }
+  return 0;
+}
+
+function getMaxMatchSequence(deliveries) {
+  let maxSeq = 0;
+  for (const delivery of deliveries) {
+    const seq = getDeliveryMatchSequence(delivery);
+    if (seq > maxSeq) {
+      maxSeq = seq;
+    }
+  }
+  return maxSeq;
+}
+
 function mergeDeliveries(existing, incoming) {
   const byId = new Map();
   for (const item of existing) {
@@ -50,6 +76,13 @@ function mergeDeliveries(existing, incoming) {
     byId.set(item.id, prev ? { ...prev, ...item } : item);
   }
   return Array.from(byId.values()).sort((a, b) => {
+    if (
+      typeof a.match_sequence === 'number' &&
+      typeof b.match_sequence === 'number' &&
+      a.match_sequence !== b.match_sequence
+    ) {
+      return a.match_sequence - b.match_sequence;
+    }
     if (a.innings_number !== b.innings_number) {
       return a.innings_number - b.innings_number;
     }
@@ -170,6 +203,7 @@ export default function MatchDetailsPage() {
   const [activeTab, setActiveTab] = useState('commentary');
   const [inningsFilter, setInningsFilter] = useState('all');
   const [overRefreshToken, setOverRefreshToken] = useState(0);
+  const [ballRefreshToken, setBallRefreshToken] = useState(0);
 
   const lastSeqRef = useRef(0);
   const reconnectTimerRef = useRef(null);
@@ -187,7 +221,7 @@ export default function MatchDetailsPage() {
       .then(([matchData, ballsData]) => {
         const initialBalls = Array.isArray(ballsData) ? ballsData : [];
         const merged = mergeDeliveries([], initialBalls);
-        lastSeqRef.current = merged.length;
+        lastSeqRef.current = getMaxMatchSequence(merged);
         commentaryRefreshStateRef.current = {
           lastMaxId: merged.length > 0 ? merged[merged.length - 1].id : 0,
           attempts: 0,
@@ -213,7 +247,8 @@ export default function MatchDetailsPage() {
 
   useEffect(() => {
     const activeMatchId = match?.id;
-    if (!activeMatchId) return undefined;
+    const isCompleted = match?.status === 'completed';
+    if (!activeMatchId || isCompleted) return undefined;
 
     let disposed = false;
 
@@ -248,15 +283,72 @@ export default function MatchDetailsPage() {
           return;
         }
 
+        if (eventData?.type === 'commentary' && eventData.delivery_id) {
+          setDeliveries((prev) =>
+            prev.map((d) =>
+              d.id === eventData.delivery_id
+                ? {
+                    ...d,
+                    commentary:
+                      typeof eventData.commentary === 'string'
+                        ? eventData.commentary
+                        : d.commentary,
+                    commentary_status:
+                      eventData.commentary_status || d.commentary_status,
+                  }
+                : d
+            )
+          );
+          return;
+        }
+
+        if (eventData?.type === 'match_status') {
+          setMatch((prev) => {
+            if (!prev) return prev;
+            const updated = eventData.scoreboard
+              ? applyScoreboardUpdate(prev, eventData.scoreboard)
+              : prev;
+            const nextStatus = eventData.status || updated.status;
+            const nextResult =
+              typeof eventData.result === 'string' && eventData.result
+                ? eventData.result
+                : updated.result;
+            if (
+              prev === updated &&
+              prev.status === nextStatus &&
+              prev.result === nextResult
+            ) {
+              return prev;
+            }
+            return {
+              ...updated,
+              status: nextStatus,
+              result: nextResult,
+            };
+          });
+          setBallRefreshToken((prev) => prev + 1);
+          return;
+        }
+
         if (eventData?.type !== 'ball' || !eventData.delivery) {
           return;
         }
 
-        if (typeof eventData.seq === 'number') {
-          lastSeqRef.current = Math.max(lastSeqRef.current, eventData.seq);
+        const eventSeq =
+          typeof eventData.seq === 'number'
+            ? eventData.seq
+            : getDeliveryMatchSequence(eventData.delivery);
+        if (eventSeq > 0) {
+          lastSeqRef.current = Math.max(lastSeqRef.current, eventSeq);
         }
 
-        setDeliveries((prev) => mergeDeliveries(prev, [eventData.delivery]));
+        const normalizedDelivery =
+          typeof eventData.delivery.match_sequence === 'number' || eventSeq <= 0
+            ? eventData.delivery
+            : { ...eventData.delivery, match_sequence: eventSeq };
+
+        setDeliveries((prev) => mergeDeliveries(prev, [normalizedDelivery]));
+        setBallRefreshToken((prev) => prev + 1);
 
         if (eventData.scoreboard) {
           setMatch((prev) => applyScoreboardUpdate(prev, eventData.scoreboard));
@@ -307,7 +399,7 @@ export default function MatchDetailsPage() {
         currentSocket.close();
       }
     };
-  }, [match?.id, wsReconnectKey]);
+  }, [match?.id, match?.status, wsReconnectKey]);
 
   function handleRetryLoad() {
     setLoading(true);
@@ -321,12 +413,17 @@ export default function MatchDetailsPage() {
     setWsReconnectKey((prev) => prev + 1);
   }
 
+  // Refresh deliveries briefly only when a newly arrived ball has pending/missing commentary.
   useEffect(() => {
     if (!match?.id || deliveries.length === 0) return undefined;
 
     const latestDelivery = deliveries[deliveries.length - 1];
-    const hasMissingCommentary = deliveries.some((d) => !d.commentary?.trim());
-    if (!hasMissingCommentary) return undefined;
+    const hasPendingCommentary = deliveries.some(
+      (d) =>
+        d.commentary_status === 'pending' ||
+        (!d.commentary?.trim() && !d.commentary_status)
+    );
+    if (!hasPendingCommentary) return undefined;
 
     if (latestDelivery.id !== commentaryRefreshStateRef.current.lastMaxId) {
       commentaryRefreshStateRef.current = {
@@ -348,6 +445,10 @@ export default function MatchDetailsPage() {
           signal: controller.signal,
         });
         if (Array.isArray(refreshed)) {
+          lastSeqRef.current = Math.max(
+            lastSeqRef.current,
+            getMaxMatchSequence(refreshed)
+          );
           setDeliveries((prev) => mergeDeliveries(prev, refreshed));
         }
       } catch {
@@ -419,20 +520,29 @@ export default function MatchDetailsPage() {
         </Link>
 
         <div className="flex flex-wrap items-center gap-3">
-          <span
-            className={`inline-flex items-center gap-1.5 font-semibold ${wsBadge.text}`}
-          >
-            <span className={`h-2 w-2 rounded-full ${wsBadge.dot}`} />
-            {wsBadge.label}
-          </span>
-          {(wsStatus === 'disconnected' || wsStatus === 'reconnecting') && (
-            <button
-              type="button"
-              onClick={handleManualReconnect}
-              className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#007A4D] hover:text-[#007A4D]"
-            >
-              Reconnect
-            </button>
+          {match.status === 'completed' ? (
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-600">
+              <span className="h-2 w-2 rounded-full bg-slate-400" />
+              Final Scoreboard
+            </span>
+          ) : (
+            <>
+              <span
+                className={`inline-flex items-center gap-1.5 font-semibold ${wsBadge.text}`}
+              >
+                <span className={`h-2 w-2 rounded-full ${wsBadge.dot}`} />
+                {wsBadge.label}
+              </span>
+              {(wsStatus === 'disconnected' || wsStatus === 'reconnecting') && (
+                <button
+                  type="button"
+                  onClick={handleManualReconnect}
+                  className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#007A4D] hover:text-[#007A4D]"
+                >
+                  Reconnect
+                </button>
+              )}
+            </>
           )}
           <span className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-slate-600">
             Simulated Match #{match.id}
@@ -461,6 +571,12 @@ export default function MatchDetailsPage() {
         <h1 className="mt-2.5 text-xl font-bold text-slate-900 sm:text-2xl">
           {match.team_a} vs {match.team_b}
         </h1>
+
+        {match.result && (
+          <p className="mt-2 inline-block rounded bg-[#E6F4EE] px-2.5 py-1 text-xs font-semibold text-[#006B44]">
+            {match.result}
+          </p>
+        )}
 
         {inningsList.length === 0 ? (
           <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
@@ -507,8 +623,10 @@ export default function MatchDetailsPage() {
         )}
       </section>
 
-      {/* Match Centre Tabs */}
-      <section className="rounded-lg border border-slate-200 bg-white shadow-xs">
+      {/* Two Visible Core Sections: Match Centre Commentary & Predict the Next Delivery */}
+      <div className="grid items-start gap-5 lg:grid-cols-12">
+        {/* Match Centre Tabs */}
+        <section className="rounded-lg border border-slate-200 bg-white shadow-xs lg:col-span-7">
         <div
           className="flex overflow-x-auto border-b border-slate-200 px-3"
           role="tablist"
@@ -608,6 +726,15 @@ export default function MatchDetailsPage() {
 
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2 text-xs">
+                          {(delivery.bowler || delivery.batsman) && (
+                            <span className="font-semibold text-slate-900">
+                              {delivery.bowler && delivery.batsman
+                                ? `${delivery.bowler} to ${delivery.batsman}`
+                                : delivery.bowler
+                                  ? `Bowler: ${delivery.bowler}`
+                                  : `Batsman: ${delivery.batsman}`}
+                            </span>
+                          )}
                           <span className="font-semibold text-slate-800">
                             {totalDeliveryRuns}{' '}
                             {totalDeliveryRuns === 1 ? 'run' : 'runs'}
@@ -625,11 +752,24 @@ export default function MatchDetailsPage() {
                           )}
                         </div>
 
-                        <p className="break-words text-sm text-slate-700">
-                          {delivery.commentary?.trim()
-                            ? delivery.commentary
-                            : 'Live delivery recorded.'}
-                        </p>
+                        {delivery.commentary?.trim() ? (
+                          <p className="break-words text-sm text-slate-700">
+                            {delivery.commentary}
+                          </p>
+                        ) : delivery.commentary_status === 'pending' ? (
+                          <p className="inline-flex items-center gap-2 text-xs font-medium text-[#007A4D]">
+                            <span className="h-3 w-3 rounded-full border-2 border-slate-200 border-t-[#007A4D] animate-spin" />
+                            Generating AI commentary...
+                          </p>
+                        ) : delivery.commentary_status === 'failed' ? (
+                          <p className="text-xs italic text-slate-500">
+                            Live delivery recorded (AI commentary unavailable).
+                          </p>
+                        ) : (
+                          <p className="text-sm text-slate-600">
+                            Live delivery recorded.
+                          </p>
+                        )}
                       </div>
                     </li>
                   );
@@ -639,28 +779,59 @@ export default function MatchDetailsPage() {
           </>
         )}
 
+        {activeTab === 'scorecard' && (
+          <div className="p-5">
+            <ScorecardPanel
+              inningsSummaries={inningsList}
+              deliveries={deliveries}
+            />
+          </div>
+        )}
+
+        {activeTab === 'summary' && (
+          <div className="p-5">
+            <MatchSummaryPanel
+              key={match.id}
+              matchId={match.id}
+              deliveryCount={deliveries.length}
+            />
+          </div>
+        )}
+
         {activeTab === 'predictions' && (
           <div className="p-5">
             <PredictionsPanel
+              key={match.id}
               match={match}
               deliveries={deliveries}
               overRefreshToken={overRefreshToken}
+              ballRefreshToken={ballRefreshToken}
             />
           </div>
         )}
 
         {activeTab === 'chat' && (
           <div className="p-5">
-            <ChatPanel matchId={match.id} />
+            <ChatPanel key={match.id} matchId={match.id} />
           </div>
         )}
 
         {activeTab === 'ask' && (
           <div className="p-5">
-            <AskMatchPanel matchId={match.id} />
+            <AskMatchPanel key={match.id} matchId={match.id} />
           </div>
         )}
       </section>
+
+        <div className="lg:col-span-5">
+          <NextDeliveryPredictionPanel
+            key={match.id}
+            match={match}
+            deliveries={deliveries}
+            ballRefreshToken={ballRefreshToken}
+          />
+        </div>
+      </div>
     </div>
   );
 }

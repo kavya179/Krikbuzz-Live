@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/useAuth';
+import { fetchMyPredictionSummary } from '../services/api';
 
 export default function ProfilePage() {
   const { user, logout, updateProfile } = useAuth();
@@ -10,6 +11,24 @@ export default function ProfilePage() {
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
+  const [stats, setStats] = useState(null);
+
+  useEffect(() => {
+    if (user?.role !== 'fan') return undefined;
+    const controller = new AbortController();
+
+    fetchMyPredictionSummary(controller.signal)
+      .then((data) => {
+        if (data?.summary) {
+          setStats(data.summary);
+        }
+      })
+      .catch(() => {
+        // Non-blocking profile stats load.
+      });
+
+    return () => controller.abort();
+  }, [user?.role]);
 
   async function handleSave(event) {
     event.preventDefault();
@@ -59,6 +78,51 @@ export default function ProfilePage() {
           >
             Logout
           </button>
+        </div>
+
+        {user?.role === 'fan' && (
+          <div className="mt-5 grid grid-cols-3 gap-3 rounded-md border border-slate-200 bg-slate-50 p-3.5 text-center sm:text-left">
+            <div>
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Total Points
+              </span>
+              <span className="font-mono text-lg font-bold tabular-nums text-[#006B44]">
+                {stats ? stats.total_points : 0} pts
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Accuracy
+              </span>
+              <span className="font-mono text-lg font-bold tabular-nums text-slate-900">
+                {stats ? stats.accuracy : 0}%
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Correct Picks
+              </span>
+              <span className="font-mono text-lg font-bold tabular-nums text-slate-900">
+                {stats ? stats.correct_predictions : 0}/
+                {stats ? stats.scored_predictions : 0}
+              </span>
+            </div>
+          </div>
+        )}
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Link
+            to="/leaderboard"
+            className="rounded border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-[#007A4D] hover:text-[#007A4D]"
+          >
+            View Leaderboard
+          </Link>
+          <Link
+            to="/"
+            className="rounded border border-[#B7E1CD] bg-[#E6F4EE] px-3 py-1.5 text-xs font-semibold text-[#006B44] hover:bg-[#007A4D] hover:text-white"
+          >
+            Match Centre
+          </Link>
         </div>
 
         <form

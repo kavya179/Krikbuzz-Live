@@ -306,16 +306,68 @@ class LiveMatchWebSocketTests(TransactionTestCase):
         await consumer.disconnect(1000)
 
     async def test_existing_chat_websocket_route_still_works(self):
-        chat_comm = self._ws_communicator(f'/ws/chat/{self.match.id}/')
+        # Anonymous connection is rejected
+        anon_comm = self._ws_communicator(f'/ws/chat/{self.match.id}/')
+        connected, close_code = await anon_comm.connect()
+        self.assertFalse(connected)
+        self.assertEqual(close_code, 4401)
+
+        # Authenticated connection works for receiving, rejects direct WS writes
+        chat_comm = self._ws_communicator(
+            f'/ws/chat/{self.match.id}/?token={self.admin_token}',
+        )
         connected, _ = await chat_comm.connect()
         self.assertTrue(connected)
 
+        await chat_comm.send_json_to({'type': 'ping'})
+        self.assertEqual(await chat_comm.receive_json_from(), {'type': 'pong'})
+
         await chat_comm.send_json_to({'message': 'Go India!'})
-        msg = await chat_comm.receive_json_from()
-        self.assertEqual(msg, {'message': 'Go India!'})
+        forbidden = await chat_comm.receive_json_from()
+        self.assertEqual(forbidden['type'], 'error')
+        self.assertEqual(forbidden['code'], 'forbidden_action')
 
         await chat_comm.send_to(text_data='{bad json')
         err = json.loads(await chat_comm.receive_from())
         self.assertEqual(err['code'], 'invalid_json')
 
         await chat_comm.disconnect()
+
+    async def test_rest_and_websocket_multi_innings_replay_consistency(self):
+        # Record 2 balls in innings 1 (seq 1..2, match_sequence 1..2)
+        for runs in (1, 4):
+            res = await database_sync_to_async(self._record_ball_sync)({'runs': runs})
+            self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+        # Create innings 2 and record 2 balls (seq 1..2, match_sequence 3..4)
+        inn2_res = await database_sync_to_async(self._create_innings_sync)({
+            'innings_number': 2,
+            'batting_team': 'Australia',
+            'bowling_team': 'India',
+        })
+        self.assertEqual(inn2_res.status_code, status.HTTP_201_CREATED)
+        for runs in (2, 6):
+            res = await database_sync_to_async(self._record_ball_sync)({'runs': runs})
+            self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+        # REST replay from since=2
+        balls_url = reverse('match-balls', kwargs={'match_id': self.match.id})
+        rest_client = APIClient()
+        rest_res = await database_sync_to_async(rest_client.get)(f'{balls_url}?since=2')
+        self.assertEqual(rest_res.status_code, status.HTTP_200_OK)
+        rest_seqs = [b['match_sequence'] for b in rest_res.data]
+
+        # WebSocket replay from since=2
+        ws_comm = self._ws_communicator(f'/ws?matchId={self.match.id}&since=2')
+        self.assertTrue((await ws_comm.connect())[0])
+        ws_events = [await ws_comm.receive_json_from(), await ws_comm.receive_json_from()]
+        self.assertTrue(await ws_comm.receive_nothing())
+
+        ws_seqs = [ev['seq'] for ev in ws_events]
+        ws_delivery_seqs = [ev['delivery']['match_sequence'] for ev in ws_events]
+
+        self.assertEqual(rest_seqs, [3, 4])
+        self.assertEqual(ws_seqs, rest_seqs)
+        self.assertEqual(ws_delivery_seqs, rest_seqs)
+
+        await ws_comm.disconnect()

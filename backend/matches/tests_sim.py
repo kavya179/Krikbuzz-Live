@@ -222,6 +222,16 @@ class MatchSimulationTests(TransactionTestCase):
             received_seqs.append(ev['seq'])
         self.assertEqual(received_seqs, list(range(1, len(deliveries) + 1)))
 
+        # Verify match_status completion event arrives right after all ball deliveries
+        status_ev = await ws.receive_json_from()
+        self.assertEqual(status_ev['type'], 'match_status')
+        self.assertEqual(status_ev['match_id'], self.match.id)
+        self.assertEqual(status_ev['status'], Match.Status.COMPLETED)
+        self.assertEqual(status_ev['result'], sim_res.data['result'])
+        self.assertEqual(status_ev['scoreboard']['status'], Match.Status.COMPLETED)
+        self.assertEqual(status_ev['scoreboard']['innings_number'], 2)
+        self.assertTrue(await ws.receive_nothing())
+
         await ws.disconnect()
 
     def test_duplicate_simulation_on_completed_match_is_rejected(self):
@@ -312,3 +322,109 @@ class MatchSimulationTests(TransactionTestCase):
         self.assertTrue(
             all(d.commentary == 'Simulated delivery commentary.' for d in deliveries)
         )
+
+    async def test_completion_event_not_sent_on_failed_simulation_or_before_commit(self):
+        ws = WebsocketCommunicator(
+            application,
+            f'/ws?matchId={self.match.id}&since=0',
+            headers=[(b'origin', b'http://localhost:5173')],
+        )
+        self.assertTrue((await ws.connect())[0])
+
+        # 1. Interrupted/failed simulation must not mark completed or broadcast match_status
+        with patch(
+            'matches.simulation._simulate_innings',
+            side_effect=RuntimeError('Simulated interruption'),
+        ):
+            with self.assertRaises(RuntimeError):
+                await database_sync_to_async(
+                    lambda: __import__('matches.simulation', fromlist=['simulate_match']).simulate_match(
+                        self.match.id, overs_per_innings=1, seed=5
+                    )
+                )()
+
+        await database_sync_to_async(self.match.refresh_from_db)()
+        self.assertNotEqual(self.match.status, Match.Status.COMPLETED)
+        self.assertFalse(self.match.is_simulating)
+        self.assertTrue(await ws.receive_nothing())
+
+        # 2. Completion event is not sent before transaction commit (and not sent on rollback)
+        from django.db import transaction as django_tx
+        from matches.realtime import broadcast_match_status_event, build_match_status_event_payload
+
+        def attempt_and_rollback():
+            with patch('matches.simulation.broadcast_match_status_event') as mock_broadcast:
+                try:
+                    with django_tx.atomic():
+                        inn = Innings.objects.filter(match=self.match).first()
+                        self.match.status = Match.Status.COMPLETED
+                        self.match.save(update_fields=['status'])
+                        payload = build_match_status_event_payload(self.match, inn, result='Rolled back')
+                        django_tx.on_commit(lambda: broadcast_match_status_event(self.match.id, payload))
+                        # Inside atomic block, on_commit must NOT have fired yet
+                        self.assertEqual(mock_broadcast.call_count, 0)
+                        raise ValueError('Force rollback')
+                except ValueError:
+                    pass
+                # After rollback, on_commit must still NOT have fired
+                self.assertEqual(mock_broadcast.call_count, 0)
+
+        await database_sync_to_async(attempt_and_rollback)()
+        self.assertTrue(await ws.receive_nothing())
+        await ws.disconnect()
+
+    async def test_duplicate_completion_events_are_prevented(self):
+        from channels.layers import get_channel_layer
+        from matches.realtime import build_match_status_event_payload, match_group_name
+
+        ws = WebsocketCommunicator(
+            application,
+            f'/ws?matchId={self.match.id}&since=0',
+            headers=[(b'origin', b'http://localhost:5173')],
+        )
+        self.assertTrue((await ws.connect())[0])
+
+        self._auth_as(self.admin_token)
+        res = await database_sync_to_async(self.api_client.post)(
+            self.simulate_url,
+            {'overs_per_innings': 1, 'seed': 9},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+        ball_count = res.data['deliveries_simulated']
+        for _ in range(ball_count):
+            ev = await ws.receive_json_from()
+            self.assertEqual(ev['type'], 'ball')
+
+        first_status = await ws.receive_json_from()
+        self.assertEqual(first_status['type'], 'match_status')
+        self.assertEqual(first_status['status'], Match.Status.COMPLETED)
+
+        # Even if a duplicate match.status completed event is sent to the group, consumer deduplicates it
+        channel_layer = get_channel_layer()
+        dup_payload = await database_sync_to_async(
+            lambda: build_match_status_event_payload(
+                Match.objects.select_related('current_innings').get(pk=self.match.id),
+                result=res.data['result'],
+            )
+        )()
+        await channel_layer.group_send(
+            match_group_name(self.match.id),
+            {
+                'type': 'match.status',
+                'payload': dup_payload,
+            },
+        )
+        self.assertTrue(await ws.receive_nothing())
+
+        # Re-simulating completed match returns 409 and sends no duplicate event
+        dup_res = await database_sync_to_async(self.api_client.post)(
+            self.simulate_url,
+            {'overs_per_innings': 1, 'seed': 9},
+            format='json',
+        )
+        self.assertEqual(dup_res.status_code, status.HTTP_409_CONFLICT)
+        self.assertTrue(await ws.receive_nothing())
+
+        await ws.disconnect()

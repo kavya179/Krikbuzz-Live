@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import Loading from '../components/Loading';
+import ScorecardPanel from '../components/match/ScorecardPanel';
 import { fetchRealMatchDetail } from '../services/api';
 
 function formatDateTime(isoString) {
@@ -52,7 +53,6 @@ export default function RealMatchDetailsPage() {
     attribution: 'Powered by SportScore',
   });
   const [reloadKey, setReloadKey] = useState(0);
-  const [selectedInningsIndex, setSelectedInningsIndex] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -65,7 +65,6 @@ export default function RealMatchDetailsPage() {
           match: data?.match || null,
           attribution: data?.attribution || 'Powered by SportScore',
         });
-        setSelectedInningsIndex(0);
       })
       .catch((err) => {
         if (err.name === 'AbortError') return;
@@ -126,8 +125,6 @@ export default function RealMatchDetailsPage() {
   const scorecardInnings = Array.isArray(match.scorecard?.innings)
     ? match.scorecard.innings
     : [];
-  const activeScorecard =
-    scorecardInnings[selectedInningsIndex] || scorecardInnings[0] || null;
   const balls = Array.isArray(match.balls) ? match.balls : [];
 
   return (
@@ -209,144 +206,7 @@ export default function RealMatchDetailsPage() {
 
       {/* Scorecards with Innings Tabs */}
       <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-          <h2 className="text-sm font-bold uppercase tracking-wide text-slate-900">
-            Scorecard
-          </h2>
-          {scorecardInnings.length > 1 && (
-            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Innings scorecards">
-              {scorecardInnings.map((inn, idx) => (
-                <button
-                  key={inn.inning ?? idx}
-                  type="button"
-                  role="tab"
-                  aria-selected={selectedInningsIndex === idx}
-                  onClick={() => setSelectedInningsIndex(idx)}
-                  className={`rounded px-3 py-1 text-xs font-semibold transition-colors ${
-                    selectedInningsIndex === idx
-                      ? 'bg-[#007A4D] text-white'
-                      : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  Innings {inn.inning ?? idx + 1}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="mt-4">
-          {scorecardInnings.length === 0 ? (
-            <p className="text-sm text-slate-600">
-              Detailed batting and bowling scorecard is not available from SportScore for this match.
-            </p>
-          ) : (
-            activeScorecard && (
-              <div className="space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
-                  <span className="font-bold text-[#006B44]">
-                    Innings {activeScorecard.inning ?? selectedInningsIndex + 1}
-                  </span>
-                  <span className="font-mono font-semibold tabular-nums text-slate-800">
-                    Total: {activeScorecard.batting_runs ?? 0} • Extras:{' '}
-                    {activeScorecard.extras ?? 0}
-                  </span>
-                </div>
-
-                {Array.isArray(activeScorecard.batting) &&
-                  activeScorecard.batting.length > 0 && (
-                    <div className="overflow-x-auto rounded-md border border-slate-200">
-                      <table className="w-full text-left text-xs">
-                        <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                          <tr>
-                            <th className="px-3.5 py-2.5">Batter</th>
-                            <th className="px-3.5 py-2.5">Dismissal</th>
-                            <th className="px-3.5 py-2.5 text-right">R</th>
-                            <th className="px-3.5 py-2.5 text-right">B</th>
-                            <th className="px-3.5 py-2.5 text-right">4s</th>
-                            <th className="px-3.5 py-2.5 text-right">6s</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200 bg-white">
-                          {activeScorecard.batting.map((batter, bIdx) => (
-                            <tr
-                              key={`${batter.name}-${bIdx}`}
-                              className="hover:bg-slate-50"
-                            >
-                              <td className="whitespace-nowrap px-3.5 py-2.5 font-semibold text-slate-900">
-                                {batter.name}
-                              </td>
-                              <td className="px-3.5 py-2.5 text-slate-600">
-                                {batter.dismissal ||
-                                  (batter.out ? 'out' : 'not out')}
-                              </td>
-                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono font-bold tabular-nums text-slate-900">
-                                {batter.runs ?? 0}
-                              </td>
-                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-600">
-                                {batter.balls ?? 0}
-                              </td>
-                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-600">
-                                {batter.fours ?? 0}
-                              </td>
-                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-600">
-                                {batter.sixes ?? 0}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                {Array.isArray(activeScorecard.bowling) &&
-                  activeScorecard.bowling.length > 0 && (
-                    <div className="overflow-x-auto rounded-md border border-slate-200">
-                      <table className="w-full text-left text-xs">
-                        <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                          <tr>
-                            <th className="px-3.5 py-2.5">Bowler</th>
-                            <th className="px-3.5 py-2.5 text-right">O</th>
-                            <th className="px-3.5 py-2.5 text-right">M</th>
-                            <th className="px-3.5 py-2.5 text-right">R</th>
-                            <th className="px-3.5 py-2.5 text-right">W</th>
-                            <th className="px-3.5 py-2.5 text-right">Econ</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200 bg-white">
-                          {activeScorecard.bowling.map((bowler, bwIdx) => (
-                            <tr
-                              key={`${bowler.name}-${bwIdx}`}
-                              className="hover:bg-slate-50"
-                            >
-                              <td className="whitespace-nowrap px-3.5 py-2.5 font-semibold text-slate-900">
-                                {bowler.name}
-                              </td>
-                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-700">
-                                {bowler.overs ?? 0}
-                              </td>
-                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-600">
-                                {bowler.maidens ?? 0}
-                              </td>
-                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-700">
-                                {bowler.runs ?? 0}
-                              </td>
-                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono font-bold tabular-nums text-[#007A4D]">
-                                {bowler.wickets ?? 0}
-                              </td>
-                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-600">
-                                {bowler.econ ?? '-'}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-              </div>
-            )
-          )}
-        </div>
+        <ScorecardPanel providerScorecards={scorecardInnings} />
       </section>
 
       <div className="grid gap-5 lg:grid-cols-12">
@@ -388,6 +248,38 @@ export default function RealMatchDetailsPage() {
               ))}
             </ul>
           )}
+          {/* Disabled Next Delivery Prediction Preview for SportScore matches */}
+          <div className="mt-5 rounded-md border border-slate-200 bg-slate-50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900">
+                Predict the Next Delivery
+              </h3>
+              <span className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600">
+                Disabled
+              </span>
+            </div>
+            <p className="mt-1.5 text-xs text-slate-600">
+              {match.status === 'completed'
+                ? 'This match has ended. New predictions are closed.'
+                : match.has_ball_by_ball
+                  ? 'Next-delivery predictions are unavailable for external SportScore matches; use the interactive Match Centre for live ball predictions.'
+                  : 'Unavailable: Verified live ball-by-ball delivery feed is not supplied by SportScore for this match, so next-ball predictions are disabled.'}
+            </p>
+            <div className="mt-3 grid grid-cols-3 gap-1.5" aria-disabled="true">
+              {['Dot ball', '1 run', '2 runs', '3 runs', 'Four', 'Six', 'Wicket', 'Wide', 'No-ball'].map(
+                (label) => (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled
+                    className="cursor-not-allowed rounded border border-slate-200 bg-slate-100 px-2 py-1.5 text-left text-[11px] font-medium text-slate-400"
+                  >
+                    {label}
+                  </button>
+                )
+              )}
+            </div>
+          </div>
         </section>
 
         {/* Match Information */}
