@@ -19,7 +19,7 @@ const STATUS_FILTERS = [
 function getStatusBadge(status, labelOverride) {
   if (status === 'live') {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-red-600">
+      <span className="live-pulse inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-red-600">
         <span className="h-1.5 w-1.5 rounded-full bg-red-600" />
         LIVE
       </span>
@@ -95,23 +95,23 @@ function RealMatchCard({ match, horizontal = false }) {
   return (
     <Link
       to={`/matches/real/${encodeURIComponent(match.slug)}`}
-      className={`group block rounded-lg border border-slate-200 bg-white p-4 shadow-xs transition-all hover:border-[#007A4D]/60 hover:shadow-sm ${
+      className={`cricket-card group block p-5 ${
         horizontal ? 'w-[280px] shrink-0 sm:w-[310px]' : ''
       }`}
     >
       <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span className="min-w-0 truncate font-medium text-slate-500">
+        <span className="eyebrow min-w-0 truncate text-[#6b8175]">
           {match.competition || 'Cricket'}
         </span>
         <span className="shrink-0">{getStatusBadge(match.status)}</span>
       </div>
 
-      <div className="mt-3.5 space-y-2">
+      <div className="mt-5 space-y-3">
         <div className="flex items-center justify-between gap-3">
-          <span className="min-w-0 truncate text-sm font-semibold text-slate-900 group-hover:text-[#007A4D]">
+          <span className="min-w-0 truncate text-sm font-bold text-slate-900 group-hover:text-[#087044]">
             {match.home}
           </span>
-          <span className="shrink-0 font-mono text-sm font-bold tabular-nums text-slate-900">
+          <span className="score-number shrink-0 font-mono text-base text-slate-900">
             {formatRealTeamScore(
               match.home_innings,
               match.home_score,
@@ -120,10 +120,10 @@ function RealMatchCard({ match, horizontal = false }) {
           </span>
         </div>
         <div className="flex items-center justify-between gap-3">
-          <span className="min-w-0 truncate text-sm font-semibold text-slate-900 group-hover:text-[#007A4D]">
+          <span className="min-w-0 truncate text-sm font-bold text-slate-900 group-hover:text-[#087044]">
             {match.away}
           </span>
-          <span className="shrink-0 font-mono text-sm font-semibold tabular-nums text-slate-700">
+          <span className="shrink-0 font-mono text-base font-bold tabular-nums text-slate-700">
             {formatRealTeamScore(
               match.away_innings,
               match.away_score,
@@ -133,16 +133,16 @@ function RealMatchCard({ match, horizontal = false }) {
         </div>
       </div>
 
-      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs">
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-[#e8f0ea] pt-3 text-xs">
         <span className="truncate text-slate-500">
           {match.status_text || formatMatchTime(match.time)}
         </span>
         {match.result_text ? (
-          <span className="truncate font-semibold text-[#007A4D]">
+          <span className="truncate font-bold text-[#087044]">
             {match.result_text}
           </span>
         ) : (
-          <span className="font-semibold text-[#007A4D] group-hover:underline">
+          <span className="font-bold text-[#087044] group-hover:underline">
             Scorecard &rarr;
           </span>
         )}
@@ -297,32 +297,40 @@ export default function HomePage() {
   }, [realMatchesState.items]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-7">
       {/* Compact Editorial Sub-Header & Filter Toolbar */}
-      <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs sm:px-5 sm:py-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+      <section className="hero-panel p-5 sm:p-7">
+        <video className="hero-video" autoPlay muted loop playsInline aria-hidden="true">
+          <source src="/stadium-atmosphere.mp4" type="video/mp4" />
+        </video>
+        <div className="hero-video-overlay" aria-hidden="true" />
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative z-[1] max-w-2xl">
+            <div className="mb-3 flex items-center gap-3">
+              <span className="cricket-ball h-9 w-9" aria-hidden="true" />
+              <span className="eyebrow text-emerald-200">Match day starts here</span>
+            </div>
+            <h1 className="text-3xl font-black tracking-[-.045em] text-white sm:text-4xl">
               Live Cricket Scores &amp; Match Centre
             </h1>
-            <p className="mt-0.5 text-xs text-slate-600 sm:text-sm">
+            <p className="mt-2 max-w-xl text-sm leading-6 text-emerald-50/85 sm:text-base">
               Real-time international &amp; domestic scoreboards alongside interactive simulated fixtures.
             </p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2 self-start rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs sm:self-auto">
-            <span className="text-slate-500">Status:</span>
+          <div className="relative z-[1] flex shrink-0 items-center gap-2 self-start rounded-full border border-white/20 bg-white/10 px-4 py-2.5 text-xs backdrop-blur sm:self-auto">
+            <span className="text-emerald-100">System:</span>
             {health.loading ? (
-              <span className="font-medium text-slate-600">Checking...</span>
+              <span className="font-semibold text-emerald-100">Checking...</span>
             ) : (
               <span
                 className={`inline-flex items-center gap-1.5 font-semibold ${
-                  health.ok ? 'text-[#007A4D]' : 'text-slate-700'
+                  health.ok ? 'text-emerald-100' : 'text-white/80'
                 }`}
               >
                 <span
                   className={`h-2 w-2 rounded-full ${
-                    health.ok ? 'bg-[#007A4D]' : 'bg-slate-400'
+                    health.ok ? 'bg-emerald-300' : 'bg-white/50'
                   }`}
                 />
                 {health.label}
@@ -331,7 +339,7 @@ export default function HomePage() {
           </div>
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+        <div className="relative z-[1] mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-4">
           <div
             className="flex flex-wrap gap-1.5"
             role="group"
@@ -342,10 +350,10 @@ export default function HomePage() {
                 key={tab.id}
                 type="button"
                 onClick={() => handleFilterChange(tab.id)}
-                className={`rounded px-3 py-1.5 text-xs font-semibold transition-colors ${
+                className={`rounded-full px-4 py-2 text-xs font-bold transition-colors ${
                   statusFilter === tab.id
-                    ? 'bg-[#007A4D] text-white'
-                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                    ? 'bg-[#f5c76b] text-[#3d2a08]'
+                    : 'border border-white/20 bg-white/10 text-white hover:bg-white/20'
                 }`}
               >
                 {tab.label}
@@ -353,7 +361,7 @@ export default function HomePage() {
             ))}
           </div>
 
-          <span className="rounded border border-[#B7E1CD] bg-[#E6F4EE] px-2.5 py-1 text-[11px] font-semibold text-[#006B44]">
+          <span className="rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-emerald-100">
             {realMatchesState.attribution}
           </span>
         </div>
@@ -361,7 +369,7 @@ export default function HomePage() {
 
       {/* Logged-in Fan Hub ("Play & Predict") vs Visitor Callout */}
       {isAuthenticated ? (
-        <section className="rounded-lg border border-[#B7E1CD] bg-white p-4 shadow-xs sm:px-5">
+        <section className="cricket-card relative overflow-hidden p-5 sm:px-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#007A4D]">
@@ -400,20 +408,20 @@ export default function HomePage() {
               {user?.role === 'admin' && (
                 <Link
                   to="/admin"
-                  className="rounded bg-[#007A4D] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#00633E]"
+                  className="rounded-full bg-[#087044] px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-transform hover:-translate-y-0.5 hover:bg-[#075c36]"
                 >
                   Open Admin Dashboard
                 </Link>
               )}
               <Link
                 to="/leaderboard"
-                className="rounded border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:border-[#007A4D] hover:text-[#007A4D]"
+                className="rounded-full border border-[#cfe2d4] bg-[#f3faf4] px-4 py-2.5 text-xs font-bold text-[#075c36] transition-colors hover:border-[#80c594] hover:bg-[#e4f5e8]"
               >
                 Leaderboard
               </Link>
               <Link
                 to="/profile"
-                className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                className="rounded-full border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 transition-colors hover:border-[#80c594] hover:bg-[#f3faf4]"
               >
                 My Profile
               </Link>
@@ -421,7 +429,7 @@ export default function HomePage() {
           </div>
         </section>
       ) : (
-        <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs sm:px-5">
+        <section className="cricket-card relative overflow-hidden p-5 sm:px-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#007A4D]">
@@ -434,13 +442,13 @@ export default function HomePage() {
             <div className="flex shrink-0 gap-2">
               <Link
                 to="/leaderboard"
-                className="rounded border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                className="rounded-full border border-[#cfe2d4] bg-[#f3faf4] px-4 py-2.5 text-xs font-bold text-[#075c36] hover:bg-[#e4f5e8]"
               >
                 Leaderboard
               </Link>
               <Link
                 to="/login"
-                className="rounded bg-[#007A4D] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#00633E]"
+                className="rounded-full bg-[#087044] px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#075c36]"
               >
                 Sign In to Play
               </Link>
@@ -565,10 +573,10 @@ export default function HomePage() {
               <Link
                 key={match.id}
                 to={`/matches/${match.id}`}
-                className="group block rounded-lg border border-slate-200 bg-white p-4 shadow-xs transition-all hover:border-[#007A4D]/60 hover:shadow-sm"
+                className="cricket-card group block p-5"
               >
                 <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="min-w-0 truncate font-medium text-slate-500">
+                  <span className="eyebrow min-w-0 truncate text-[#6b8175]">
                     Sim #{match.id} • {match.venue}
                   </span>
                   <span className="shrink-0">
@@ -576,26 +584,26 @@ export default function HomePage() {
                   </span>
                 </div>
 
-                <div className="mt-3.5 space-y-2">
+                <div className="mt-5 space-y-3">
                   <div className="flex items-center justify-between gap-3">
-                    <span className="min-w-0 truncate text-sm font-semibold text-slate-900 group-hover:text-[#007A4D]">
+                    <span className="min-w-0 truncate text-sm font-bold text-slate-900 group-hover:text-[#087044]">
                       {match.team_a}
                     </span>
-                    <span className="shrink-0 font-mono text-sm font-bold tabular-nums text-slate-900">
+                    <span className="score-number shrink-0 font-mono text-base text-slate-900">
                       {getTeamScore(match, match.team_a)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-3">
-                    <span className="min-w-0 truncate text-sm font-semibold text-slate-900 group-hover:text-[#007A4D]">
+                    <span className="min-w-0 truncate text-sm font-bold text-slate-900 group-hover:text-[#087044]">
                       {match.team_b}
                     </span>
-                    <span className="shrink-0 font-mono text-sm font-semibold tabular-nums text-slate-700">
+                    <span className="shrink-0 font-mono text-base font-bold tabular-nums text-slate-700">
                       {getTeamScore(match, match.team_b)}
                     </span>
                   </div>
                 </div>
 
-                <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-500">
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-[#e8f0ea] pt-3 text-xs text-slate-500">
                   <span>{match.result || formatMatchTime(match.start_time)}</span>
                   {match.current_innings ? (
                     <span className="font-mono font-medium tabular-nums text-[#007A4D]">
@@ -603,7 +611,7 @@ export default function HomePage() {
                       {Number(match.current_innings.run_rate || 0).toFixed(2)}
                     </span>
                   ) : (
-                    <span className="font-semibold text-[#007A4D] group-hover:underline">
+                    <span className="font-bold text-[#087044] group-hover:underline">
                       Open Match Centre &rarr;
                     </span>
                   )}
