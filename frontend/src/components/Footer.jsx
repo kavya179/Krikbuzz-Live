@@ -2,23 +2,20 @@ import { Link } from 'react-router-dom';
 
 export default function Footer() {
   return (
-    <footer className="border-t border-slate-800 bg-slate-950">
-      <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-6 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+    <footer className="border-t border-slate-200 bg-white">
+      <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-5 text-xs text-slate-600 sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <p>
-          <span className="font-semibold text-slate-200">Krikbuzz Live</span> —
-          Live Cricket Scores, Predictions &amp; Match Chat
+          <span className="font-bold text-slate-900">Krikbuzz Live</span> —
+          Live Cricket Scores, Schedules, Predictions &amp; Match Commentary
         </p>
-        <div className="flex flex-wrap items-center gap-4">
-          <Link to="/" className="hover:text-emerald-400">
+        <div className="flex flex-wrap items-center gap-4 font-medium">
+          <Link to="/" className="text-slate-600 hover:text-[#007A4D]">
             Match Centre
           </Link>
-          <Link to="/matches/ind-vs-aus-1" className="hover:text-emerald-400">
-            Match Details
-          </Link>
-          <Link to="/login" className="hover:text-emerald-400">
+          <Link to="/login" className="text-slate-600 hover:text-[#007A4D]">
             Login
           </Link>
-          <Link to="/signup" className="hover:text-emerald-400">
+          <Link to="/signup" className="text-slate-600 hover:text-[#007A4D]">
             Sign Up
           </Link>
         </div>

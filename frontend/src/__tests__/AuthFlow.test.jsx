@@ -50,6 +50,9 @@ describe('Frontend Authentication Integration', () => {
       if (String(url).endsWith('/health/')) {
         return Promise.resolve(jsonResponse({ status: 'ok' }));
       }
+      if (String(url).includes('/matches/')) {
+        return Promise.resolve(jsonResponse([]));
+      }
       return Promise.resolve(jsonResponse({}, 404));
     });
 
@@ -134,6 +137,9 @@ describe('Frontend Authentication Integration', () => {
       }
       if (String(url).endsWith('/health/')) {
         return Promise.resolve(jsonResponse({ status: 'ok' }));
+      }
+      if (String(url).includes('/matches/')) {
+        return Promise.resolve(jsonResponse([]));
       }
       return Promise.resolve(jsonResponse({}, 404));
     });

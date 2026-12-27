@@ -39,17 +39,22 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="mx-auto max-w-md rounded-xl border border-slate-800 bg-slate-900 p-6 sm:p-8">
-      <h1 className="text-2xl font-bold text-white">Welcome back</h1>
-      <p className="mt-1 text-sm text-slate-400">
-        Sign in to join match predictions and live chat.
-      </p>
+    <div className="mx-auto max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
+      <div className="border-b border-slate-100 pb-4">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-[#007A4D]">
+          Krikbuzz Live Account
+        </span>
+        <h1 className="mt-1 text-2xl font-bold text-slate-900">Welcome back</h1>
+        <p className="mt-1 text-sm text-slate-600">
+          Sign in to join match predictions and live chat.
+        </p>
+      </div>
 
-      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+      <form onSubmit={handleSubmit} className="mt-5 space-y-4">
         {errorMessage && (
           <div
             role="alert"
-            className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300"
+            className="rounded-md border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800"
           >
             {errorMessage}
           </div>
@@ -58,7 +63,7 @@ export default function LoginPage() {
         <div>
           <label
             htmlFor="login-email"
-            className="block text-xs font-medium text-slate-300"
+            className="block text-xs font-semibold text-slate-700"
           >
             Email
           </label>
@@ -77,17 +82,17 @@ export default function LoginPage() {
               }
             }}
             placeholder="fan@example.com"
-            className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+            className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder-slate-400 focus:border-[#007A4D] focus:outline-none focus:ring-1 focus:ring-[#007A4D]"
           />
           {fieldErrors.email && (
-            <p className="mt-1 text-xs text-rose-400">{fieldErrors.email}</p>
+            <p className="mt-1 text-xs text-red-700">{fieldErrors.email}</p>
           )}
         </div>
 
         <div>
           <label
             htmlFor="login-password"
-            className="block text-xs font-medium text-slate-300"
+            className="block text-xs font-semibold text-slate-700"
           >
             Password
           </label>
@@ -106,25 +111,25 @@ export default function LoginPage() {
               }
             }}
             placeholder="••••••••"
-            className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+            className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder-slate-400 focus:border-[#007A4D] focus:outline-none focus:ring-1 focus:ring-[#007A4D]"
           />
           {fieldErrors.password && (
-            <p className="mt-1 text-xs text-rose-400">{fieldErrors.password}</p>
+            <p className="mt-1 text-xs text-red-700">{fieldErrors.password}</p>
           )}
         </div>
 
         <button
           type="submit"
           disabled={submitting}
-          className="w-full rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+          className="w-full rounded-md bg-[#007A4D] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#00633E] disabled:cursor-not-allowed disabled:opacity-60"
         >
           {submitting ? 'Signing in...' : 'Login'}
         </button>
       </form>
 
-      <p className="mt-5 text-center text-xs text-slate-400">
+      <p className="mt-5 text-center text-xs text-slate-600">
         New to Krikbuzz Live?{' '}
-        <Link to="/signup" className="font-medium text-emerald-400 hover:underline">
+        <Link to="/signup" className="font-semibold text-[#007A4D] hover:underline">
           Create an account
         </Link>
       </p>

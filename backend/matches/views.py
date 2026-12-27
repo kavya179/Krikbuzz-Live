@@ -18,7 +18,16 @@ from matches.serializers import (
     InningsSerializer,
     MatchDetailSerializer,
     MatchListSerializer,
+    MatchSimulateSerializer,
     MatchWriteSerializer,
+)
+from matches.simulation import SimulationConflictError, simulate_match
+from matches.sportscore import (
+    SPORTSCORE_ATTRIBUTION,
+    SportScoreServiceError,
+    get_real_match_detail,
+    get_real_matches,
+    parse_iso_date,
 )
 
 
@@ -31,7 +40,11 @@ class MatchListCreateView(APIView):
         return [AllowAny()]
 
     def get(self, request):
-        queryset = Match.objects.select_related('current_innings').all()
+        queryset = (
+            Match.objects.select_related('current_innings')
+            .prefetch_related('innings')
+            .all()
+        )
         status_filter = request.query_params.get('status')
         if status_filter:
             valid_statuses = set(Match.Status.values)
@@ -151,3 +164,87 @@ class MatchBallsView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
+
+
+class MatchSimulateView(APIView):
+    """Admin endpoint to run a ball-by-ball simulation for a match."""
+
+    permission_classes = [IsAdminRole]
+
+    def post(self, request, match_id):
+        match = get_object_or_404(Match, pk=match_id)
+        serializer = MatchSimulateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            summary = simulate_match(
+                match.id,
+                overs_per_innings=serializer.validated_data['overs_per_innings'],
+                seed=serializer.validated_data['seed'],
+                delay_seconds=serializer.validated_data['delay_seconds'],
+            )
+        except SimulationConflictError as exc:
+            return Response(
+                {'detail': str(exc)},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        return Response(summary, status=status.HTTP_200_OK)
+
+
+class RealMatchListView(APIView):
+    """Public endpoint serving cached real cricket matches from SportScore."""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        date_param = request.query_params.get('date')
+        if date_param is not None:
+            try:
+                date_param = parse_iso_date(date_param.strip())
+            except ValueError as exc:
+                raise ValidationError({'date': 'date must be in YYYY-MM-DD format.'}) from exc
+
+        status_filter = request.query_params.get('status')
+        if status_filter:
+            status_filter = status_filter.strip().lower()
+            valid_statuses = set(Match.Status.values)
+            if status_filter not in valid_statuses:
+                raise ValidationError(
+                    {'status': f'Invalid status. Must be one of: {", ".join(sorted(valid_statuses))}.'}
+                )
+        else:
+            status_filter = None
+
+        try:
+            payload = get_real_matches(date_str=date_param, status_filter=status_filter)
+        except SportScoreServiceError as exc:
+            return Response(
+                {
+                    'detail': str(exc),
+                    'attribution': SPORTSCORE_ATTRIBUTION,
+                },
+                status=exc.status_code,
+            )
+
+        return Response(payload, status=status.HTTP_200_OK)
+
+
+class RealMatchDetailView(APIView):
+    """Public endpoint serving cached real cricket match details from SportScore."""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request, slug):
+        try:
+            payload = get_real_match_detail(slug)
+        except SportScoreServiceError as exc:
+            return Response(
+                {
+                    'detail': str(exc),
+                    'attribution': SPORTSCORE_ATTRIBUTION,
+                },
+                status=exc.status_code,
+            )
+
+        return Response(payload, status=status.HTTP_200_OK)

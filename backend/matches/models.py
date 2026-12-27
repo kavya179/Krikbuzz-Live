@@ -30,6 +30,7 @@ class Match(models.Model):
         blank=True,
         related_name='active_for_matches',
     )
+    is_simulating = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -91,7 +92,7 @@ class Innings(models.Model):
 
 
 class BallDelivery(models.Model):
-    """Represents a single delivery in an innings, ordered by sequence_number."""
+    """Represents a single delivery in an innings, with per-innings and per-match sequences."""
 
     class ExtraType(models.TextChoices):
         NONE = 'none', 'None'
@@ -102,12 +103,18 @@ class BallDelivery(models.Model):
 
     ILLEGAL_EXTRA_TYPES = (ExtraType.WIDE, ExtraType.NO_BALL)
 
+    match = models.ForeignKey(
+        Match,
+        on_delete=models.CASCADE,
+        related_name='deliveries',
+    )
     innings = models.ForeignKey(
         Innings,
         on_delete=models.CASCADE,
         related_name='deliveries',
     )
     sequence_number = models.PositiveIntegerField()
+    match_sequence = models.PositiveIntegerField()
     over_number = models.PositiveIntegerField()
     ball_number = models.PositiveSmallIntegerField()
     runs = models.PositiveSmallIntegerField(default=0)
@@ -120,6 +127,7 @@ class BallDelivery(models.Model):
     is_wicket = models.BooleanField(default=False)
     wicket_details = models.JSONField(null=True, blank=True)
     commentary = models.TextField(blank=True, default='')
+    scoreboard_snapshot = models.JSONField(null=True, blank=True)
     timestamp = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -129,6 +137,10 @@ class BallDelivery(models.Model):
             models.UniqueConstraint(
                 fields=['innings', 'sequence_number'],
                 name='unique_sequence_number_per_innings',
+            ),
+            models.UniqueConstraint(
+                fields=['match', 'match_sequence'],
+                name='unique_match_sequence_per_match',
             ),
         ]
 
@@ -141,8 +153,21 @@ class BallDelivery(models.Model):
     def total_delivery_runs(self) -> int:
         return self.runs + self.extras
 
+    def save(self, *args, **kwargs):
+        if self.match_id is None and self.innings_id is not None:
+            self.match_id = self.innings.match_id
+        if self.match_sequence is None and self.match_id is not None:
+            last = (
+                BallDelivery.objects.filter(match_id=self.match_id)
+                .order_by('-match_sequence')
+                .values_list('match_sequence', flat=True)
+                .first()
+            )
+            self.match_sequence = (last + 1) if last else 1
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return (
-            f'Innings {self.innings_id} | Seq {self.sequence_number} '
-            f'({self.over_number}.{self.ball_number})'
+            f'Match {self.match_id} | Seq {self.match_sequence} '
+            f'(Innings {self.innings_id} #{self.sequence_number}, {self.over_number}.{self.ball_number})'
         )

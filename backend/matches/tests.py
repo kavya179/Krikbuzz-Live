@@ -73,6 +73,7 @@ class MatchAndScoreboardTests(APITestCase):
         self.assertEqual(list_res.data[0]['team_a'], 'India')
         self.assertEqual(list_res.data[0]['current_innings']['overs'], '5.0')
         self.assertEqual(list_res.data[0]['current_innings']['run_rate'], 9.0)
+        self.assertEqual(len(list_res.data[0]['innings']), 1)
 
         detail_url = reverse('match-detail', kwargs={'match_id': match.id})
         detail_res = self.client.get(detail_url)

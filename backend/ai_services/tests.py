@@ -1,3 +1,251 @@
-from django.test import TestCase
+"""
+Automated tests for Phase 7: AI Commentary and Ask the Match.
+Mocks Gemini HTTP calls so tests are deterministic and offline-safe.
+"""
 
-# Create your tests here.
+from datetime import timedelta
+import json
+import urllib.error
+from unittest.mock import patch
+
+from channels.db import database_sync_to_async
+from channels.testing import WebsocketCommunicator
+from django.contrib.auth import get_user_model
+from django.db import connections
+from django.test import TransactionTestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from ai_services.commentary import wait_for_commentary_tasks
+from config.asgi import application
+from matches.models import BallDelivery, Innings, Match
+
+User = get_user_model()
+
+IN_MEMORY_CHANNEL_LAYERS = {
+    'default': {
+        'BACKEND': 'channels.layers.InMemoryChannelLayer',
+    },
+}
+
+
+class _FakeHttpResponse:
+    """Minimal context-manager mock for urllib.request.urlopen responses."""
+
+    def __init__(self, payload: dict):
+        self._raw = json.dumps(payload).encode('utf-8')
+
+    def read(self):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return False
+
+
+def _gemini_text_response(inner_payload: dict):
+    return _FakeHttpResponse({
+        'candidates': [
+            {
+                'content': {
+                    'parts': [{'text': json.dumps(inner_payload)}]
+                }
+            }
+        ]
+    })
+
+
+@override_settings(
+    CHANNEL_LAYERS=IN_MEMORY_CHANNEL_LAYERS,
+    GEMINI_API_KEY='test-gemini-phase7-key',
+    GEMINI_MODEL='gemini-2.5-flash',
+)
+class AiCommentaryAndAskMatchTests(TransactionTestCase):
+    """Tests for async AI commentary generation and POST /api/matches/{id}/ask/."""
+
+    def setUp(self):
+        self.api_client = APIClient()
+        self.password = 'CricketAI#2026'
+        self.admin_user = User.objects.create_superuser(
+            email='ai-admin@krikbuzz.live',
+            name='AI Admin',
+            password=self.password,
+        )
+        self.fan_user = User.objects.create_user(
+            email='ai-fan@krikbuzz.live',
+            name='AI Fan',
+            password=self.password,
+        )
+        self.admin_token = str(RefreshToken.for_user(self.admin_user).access_token)
+        self.fan_token = str(RefreshToken.for_user(self.fan_user).access_token)
+
+        self.match = Match.objects.create(
+            team_a='India',
+            team_b='Australia',
+            status=Match.Status.LIVE,
+            venue='Wankhede Stadium',
+            start_time=timezone.now() + timedelta(hours=1),
+        )
+        self.innings = Innings.objects.create(
+            match=self.match,
+            batting_team='India',
+            bowling_team='Australia',
+            innings_number=1,
+        )
+        self.match.current_innings = self.innings
+        self.match.save(update_fields=['current_innings'])
+
+        self.balls_url = reverse('match-balls', kwargs={'match_id': self.match.id})
+        self.ask_url = reverse('match-ask', kwargs={'match_id': self.match.id})
+
+    async def asyncTearDown(self):
+        await database_sync_to_async(wait_for_commentary_tasks)()
+        await database_sync_to_async(connections.close_all)()
+        await super().asyncTearDown()
+
+    def _auth_as(self, token=None):
+        if token:
+            self.api_client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
+        else:
+            self.api_client.credentials()
+
+    def _post_ball(self, payload):
+        self._auth_as(self.admin_token)
+        return self.api_client.post(self.balls_url, payload, format='json')
+
+    def _post_ask(self, payload, url=None):
+        return self.api_client.post(url or self.ask_url, payload, format='json')
+
+    @patch('ai_services.client.urllib.request.urlopen')
+    def test_ball_delivery_generates_and_stores_grounded_ai_commentary(self, mock_urlopen):
+        mock_urlopen.return_value = _gemini_text_response({
+            'commentary': 'India move to 4/0 in 0.1 overs with four runs off the first legal delivery.'
+        })
+
+        res = self._post_ball({'runs': 4, 'extra_type': 'none'})
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+        wait_for_commentary_tasks()
+
+        delivery = BallDelivery.objects.get(pk=res.data['delivery']['id'])
+        self.assertEqual(
+            delivery.commentary,
+            'India move to 4/0 in 0.1 overs with four runs off the first legal delivery.',
+        )
+
+        # Ensure Gemini prompt included factual delivery/scoreboard data and key was sent via header
+        called_req = mock_urlopen.call_args[0][0]
+        self.assertNotIn('test-gemini-phase7-key', called_req.full_url)
+        self.assertEqual(called_req.get_header('X-goog-api-key'), 'test-gemini-phase7-key')
+        req_body = json.loads(called_req.data.decode('utf-8'))
+        prompt_text = req_body['contents'][0]['parts'][0]['text']
+        self.assertIn('"total_runs": 4', prompt_text)
+        self.assertIn('"batting_team": "India"', prompt_text)
+
+    @patch('ai_services.client.urllib.request.urlopen')
+    async def test_ai_commentary_failure_does_not_block_live_websocket_broadcast(self, mock_urlopen):
+        mock_urlopen.side_effect = urllib.error.URLError('Gemini unreachable')
+
+        ws = WebsocketCommunicator(
+            application,
+            f'/ws?matchId={self.match.id}&since=0',
+            headers=[(b'origin', b'http://localhost:5173')],
+        )
+        connected, _ = await ws.connect()
+        self.assertTrue(connected)
+
+        res = await database_sync_to_async(self._post_ball)({'runs': 6})
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+        # Live score WebSocket event arrives immediately despite Gemini failing
+        ws_event = await ws.receive_json_from()
+        self.assertEqual(ws_event['type'], 'ball')
+        self.assertEqual(ws_event['seq'], 1)
+        self.assertEqual(ws_event['scoreboard']['total_runs'], 6)
+        self.assertEqual(ws_event['scoreboard']['overs'], '0.1')
+
+        await database_sync_to_async(wait_for_commentary_tasks)()
+        delivery = await database_sync_to_async(BallDelivery.objects.get)(
+            pk=res.data['delivery']['id']
+        )
+        self.assertEqual(delivery.commentary, '')
+
+        await ws.disconnect()
+
+    @patch('ai_services.client.urllib.request.urlopen')
+    def test_ask_the_match_answers_from_stored_data_and_handles_unavailable_info(self, mock_urlopen):
+        # Record a real ball in PostgreSQL first
+        with override_settings(GEMINI_API_KEY=''):
+            ball_res = self._post_ball({
+                'runs': 4,
+                'commentary': 'India strike four on the opening ball.',
+            })
+            self.assertEqual(ball_res.status_code, status.HTTP_201_CREATED)
+
+        self._auth_as(self.fan_token)
+
+        # 1. Question answerable from stored match data
+        mock_urlopen.return_value = _gemini_text_response({
+            'answer': 'India are 4/0 after 0.1 overs at Wankhede Stadium.'
+        })
+        res_avail = self._post_ask({'question': 'What is the current score and venue?'})
+        self.assertEqual(res_avail.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            res_avail.data,
+            {'answer': 'India are 4/0 after 0.1 overs at Wankhede Stadium.'},
+        )
+
+        # Verify stored match context was sent to Gemini
+        called_req = mock_urlopen.call_args[0][0]
+        prompt_text = json.loads(called_req.data.decode('utf-8'))['contents'][0]['parts'][0]['text']
+        self.assertIn('Wankhede Stadium', prompt_text)
+        self.assertIn('"total_runs": 4', prompt_text)
+
+        # 2. Question asking for info not stored in DB (e.g., umpire name / toss winner)
+        mock_urlopen.return_value = _gemini_text_response({
+            'answer': 'That information is unavailable in the stored match data.'
+        })
+        res_unavail = self._post_ask({'question': 'Who won the toss and who are the umpires?'})
+        self.assertEqual(res_unavail.status_code, status.HTTP_200_OK)
+        self.assertIn('unavailable', res_unavail.data['answer'].lower())
+
+    @patch('ai_services.client.urllib.request.urlopen')
+    def test_ask_the_match_auth_validation_invalid_match_and_gemini_failure(self, mock_urlopen):
+        # Unauthenticated -> 401
+        self._auth_as(None)
+        self.assertEqual(
+            self._post_ask({'question': 'What is the score?'}).status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+        # Authenticated fan -> invalid match -> 404
+        self._auth_as(self.fan_token)
+        missing_url = reverse('match-ask', kwargs={'match_id': 999999})
+        self.assertEqual(
+            self._post_ask({'question': 'What is the score?'}, url=missing_url).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        # Invalid questions -> 400
+        self.assertEqual(self._post_ask({}).status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self._post_ask({'question': '   '}).status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            self._post_ask({'question': 'x' * 501}).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # Gemini network failure -> 503 without exposing API key
+        mock_urlopen.side_effect = urllib.error.URLError('timeout')
+        res_err = self._post_ask({'question': 'What is the score?'})
+        self.assertEqual(res_err.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertNotIn('test-gemini-phase7-key', json.dumps(res_err.data))
+
+        # Missing Gemini API key -> 503
+        with override_settings(GEMINI_API_KEY=''):
+            res_nokey = self._post_ask({'question': 'What is the score?'})
+            self.assertEqual(res_nokey.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)

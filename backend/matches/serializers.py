@@ -6,6 +6,13 @@ from django.db import transaction
 from rest_framework import serializers
 
 from matches.models import BallDelivery, Innings, Match
+from ai_services.commentary import build_commentary_context, schedule_ball_commentary
+from matches.realtime import (
+    broadcast_ball_event,
+    build_ball_event_payload,
+    build_scoreboard_payload,
+)
+from predictions.services import process_delivery_predictions
 
 
 class InningsSerializer(serializers.ModelSerializer):
@@ -83,9 +90,10 @@ class InningsCreateSerializer(serializers.ModelSerializer):
 
 
 class MatchListSerializer(serializers.ModelSerializer):
-    """Serializer for listing matches with current innings summary."""
+    """Serializer for listing matches with current and completed innings summaries."""
 
     current_innings = InningsSerializer(read_only=True)
+    innings = InningsSerializer(many=True, read_only=True)
 
     class Meta:
         model = Match
@@ -97,6 +105,7 @@ class MatchListSerializer(serializers.ModelSerializer):
             'venue',
             'start_time',
             'current_innings',
+            'innings',
         )
 
 
@@ -279,23 +288,22 @@ class BallDeliveryCreateSerializer(serializers.Serializer):
             if ball_number is None:
                 ball_number = (innings.legal_balls % 6) + 1
 
-            delivery = BallDelivery.objects.create(
-                innings=innings,
-                sequence_number=seq,
-                over_number=over_number,
-                ball_number=ball_number,
-                runs=validated_data['runs'],
-                extras=validated_data['extras'],
-                extra_type=validated_data['extra_type'],
-                is_wicket=validated_data['is_wicket'],
-                wicket_details=validated_data.get('wicket_details'),
-                commentary=validated_data.get('commentary', ''),
+            last_match_seq = (
+                BallDelivery.objects.filter(match=locked_match)
+                .order_by('-match_sequence')
+                .values_list('match_sequence', flat=True)
+                .first()
             )
+            match_seq = (last_match_seq + 1) if last_match_seq else 1
 
-            innings.total_runs += delivery.total_delivery_runs
-            if delivery.is_wicket:
+            extra_type = validated_data['extra_type']
+            is_legal = extra_type not in BallDelivery.ILLEGAL_EXTRA_TYPES
+            delivery_runs = validated_data['runs'] + validated_data['extras']
+
+            innings.total_runs += delivery_runs
+            if validated_data['is_wicket']:
                 innings.wickets += 1
-            if delivery.is_legal_delivery:
+            if is_legal:
                 innings.legal_balls += 1
             innings.save(
                 update_fields=['total_runs', 'wickets', 'legal_balls', 'updated_at']
@@ -312,4 +320,48 @@ class BallDeliveryCreateSerializer(serializers.Serializer):
                 update_fields.append('updated_at')
                 locked_match.save(update_fields=update_fields)
 
+            scoreboard_snapshot = build_scoreboard_payload(locked_match, innings)
+
+            delivery = BallDelivery.objects.create(
+                match=locked_match,
+                innings=innings,
+                sequence_number=seq,
+                match_sequence=match_seq,
+                over_number=over_number,
+                ball_number=ball_number,
+                runs=validated_data['runs'],
+                extras=validated_data['extras'],
+                extra_type=extra_type,
+                is_wicket=validated_data['is_wicket'],
+                wicket_details=validated_data.get('wicket_details'),
+                commentary=validated_data.get('commentary', ''),
+                scoreboard_snapshot=scoreboard_snapshot,
+            )
+
+            process_delivery_predictions(innings, delivery)
+
+            event_payload = build_ball_event_payload(delivery, locked_match, innings)
+            match_id = locked_match.id
+            delivery_id = delivery.id
+            commentary_context = (
+                build_commentary_context(delivery, locked_match, innings, scoreboard_snapshot)
+                if not delivery.commentary.strip()
+                else None
+            )
+
+            def _after_commit():
+                broadcast_ball_event(match_id, event_payload)
+                if commentary_context is not None:
+                    schedule_ball_commentary(delivery_id, commentary_context)
+
+            transaction.on_commit(_after_commit)
+
         return delivery
+
+
+class MatchSimulateSerializer(serializers.Serializer):
+    """Validates parameters for admin match simulation."""
+
+    overs_per_innings = serializers.IntegerField(min_value=1, max_value=20, default=2)
+    seed = serializers.IntegerField(required=False, allow_null=True, default=None)
+    delay_seconds = serializers.FloatField(min_value=0.0, max_value=2.0, default=0.0)

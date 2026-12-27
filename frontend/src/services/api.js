@@ -1,6 +1,10 @@
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api';
 
+const WS_BASE_URL =
+  import.meta.env.VITE_WS_BASE_URL ||
+  API_BASE_URL.replace(/^http/, 'ws').replace(/\/api\/?$/, '/ws');
+
 const REFRESH_TOKEN_KEY = 'krikbuzz_refresh_token';
 
 // Access token stays in memory; refresh token persists in sessionStorage for the current tab session.
@@ -8,11 +12,12 @@ let accessToken = null;
 let refreshInFlight = null;
 
 export class ApiError extends Error {
-  constructor(message, { status = 0, fieldErrors = {} } = {}) {
+  constructor(message, { status = 0, fieldErrors = {}, data = null } = {}) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.fieldErrors = fieldErrors;
+    this.data = data;
   }
 }
 
@@ -155,7 +160,7 @@ export async function apiRequest(
 
   if (!response.ok) {
     const { message, fieldErrors } = parseErrorPayload(data, response.status);
-    throw new ApiError(message, { status: response.status, fieldErrors });
+    throw new ApiError(message, { status: response.status, fieldErrors, data });
   }
 
   return data;
@@ -197,4 +202,158 @@ export function updateCurrentUser({ name }) {
   });
 }
 
-export { API_BASE_URL };
+export function fetchMatches({ status, signal } = {}) {
+  const query = status ? `?status=${encodeURIComponent(status)}` : '';
+  return apiRequest(`/matches/${query}`, {
+    method: 'GET',
+    auth: false,
+    signal,
+  });
+}
+
+export function fetchRealMatches({ status, date, signal } = {}) {
+  const params = new URLSearchParams();
+  if (status) params.set('status', status);
+  if (date) params.set('date', date);
+  const query = params.toString() ? `?${params.toString()}` : '';
+  return apiRequest(`/matches/real/${query}`, {
+    method: 'GET',
+    auth: false,
+    signal,
+  });
+}
+
+export function fetchRealMatchDetail(slug, signal) {
+  return apiRequest(`/matches/real/${encodeURIComponent(slug)}/`, {
+    method: 'GET',
+    auth: false,
+    signal,
+  });
+}
+
+export function fetchMatchDetail(matchId, signal) {
+  return apiRequest(`/matches/${encodeURIComponent(matchId)}/`, {
+    method: 'GET',
+    auth: false,
+    signal,
+  });
+}
+
+export function fetchMatchBalls(matchId, { since = 0, signal } = {}) {
+  return apiRequest(
+    `/matches/${encodeURIComponent(matchId)}/balls/?since=${encodeURIComponent(since)}`,
+    {
+      method: 'GET',
+      auth: false,
+      signal,
+    }
+  );
+}
+
+export function buildMatchWebSocketUrl(matchId, since = 0) {
+  const base = WS_BASE_URL.replace(/\/+$/, '');
+  return `${base}?matchId=${encodeURIComponent(matchId)}&since=${encodeURIComponent(since)}`;
+}
+
+export function buildChatWebSocketUrl(matchId) {
+  const base = WS_BASE_URL.replace(/\/ws\/?$/, '').replace(/\/+$/, '');
+  return `${base}/ws/chat/${encodeURIComponent(matchId)}/`;
+}
+
+export function fetchMatchPredictions(matchId, signal) {
+  return apiRequest(`/matches/${encodeURIComponent(matchId)}/predictions/`, {
+    method: 'GET',
+    auth: true,
+    signal,
+  });
+}
+
+export function submitMatchPrediction(
+  matchId,
+  { predicted_bucket, over_number, innings_id }
+) {
+  const body = { predicted_bucket };
+  if (over_number !== undefined && over_number !== null) {
+    body.over_number = over_number;
+  }
+  if (innings_id !== undefined && innings_id !== null) {
+    body.innings_id = innings_id;
+  }
+  return apiRequest(`/matches/${encodeURIComponent(matchId)}/predictions/`, {
+    method: 'POST',
+    body,
+    auth: true,
+  });
+}
+
+export function fetchMatchLeaderboard(matchId, signal) {
+  return apiRequest(`/matches/${encodeURIComponent(matchId)}/leaderboard/`, {
+    method: 'GET',
+    auth: false,
+    signal,
+  });
+}
+
+export function fetchMatchChat(matchId, signal) {
+  return apiRequest(`/matches/${encodeURIComponent(matchId)}/chat/`, {
+    method: 'GET',
+    auth: false,
+    signal,
+  });
+}
+
+export function sendMatchChatMessage(matchId, { text }) {
+  return apiRequest(`/matches/${encodeURIComponent(matchId)}/chat/`, {
+    method: 'POST',
+    body: { text },
+    auth: true,
+  });
+}
+
+export function askMatchQuestion(matchId, { question }) {
+  return apiRequest(`/matches/${encodeURIComponent(matchId)}/ask/`, {
+    method: 'POST',
+    body: { question },
+    auth: true,
+  });
+}
+
+export function createMatch({ team_a, team_b, status = 'upcoming', venue, start_time }) {
+  return apiRequest('/matches/', {
+    method: 'POST',
+    body: { team_a, team_b, status, venue, start_time },
+    auth: true,
+  });
+}
+
+export function createMatchInnings(
+  matchId,
+  { batting_team, bowling_team, innings_number }
+) {
+  const body = { batting_team, bowling_team };
+  if (innings_number !== undefined && innings_number !== null && innings_number !== '') {
+    body.innings_number = Number(innings_number);
+  }
+  return apiRequest(`/matches/${encodeURIComponent(matchId)}/innings/`, {
+    method: 'POST',
+    body,
+    auth: true,
+  });
+}
+
+export function simulateMatch(
+  matchId,
+  { overs_per_innings = 2, seed = null } = {}
+) {
+  const body = { overs_per_innings: Number(overs_per_innings) };
+  if (seed !== null && seed !== undefined && seed !== '') {
+    body.seed = Number(seed);
+  }
+  return apiRequest(`/matches/${encodeURIComponent(matchId)}/simulate/`, {
+    method: 'POST',
+    body,
+    auth: true,
+  });
+}
+
+export { API_BASE_URL, WS_BASE_URL };

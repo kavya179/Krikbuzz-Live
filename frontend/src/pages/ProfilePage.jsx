@@ -13,12 +13,18 @@ export default function ProfilePage() {
 
   async function handleSave(event) {
     event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setErrorMessage('Display name cannot be empty.');
+      return;
+    }
+
     setSaving(true);
     setStatusMessage('');
     setErrorMessage('');
 
     try {
-      await updateProfile({ name: name.trim() });
+      await updateProfile({ name: trimmed });
       setStatusMessage('Profile updated.');
     } catch (err) {
       setErrorMessage(err.message || 'Could not update profile.');
@@ -34,30 +40,35 @@ export default function ProfilePage() {
 
   return (
     <div className="mx-auto max-w-xl space-y-6">
-      <section className="rounded-xl border border-slate-800 bg-slate-900 p-6 sm:p-8">
+      <section className="rounded-lg border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <span className="inline-block rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-emerald-400">
+            <span className="inline-block rounded border border-[#B7E1CD] bg-[#E6F4EE] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-[#006B44]">
               {user?.role}
             </span>
-            <h1 className="mt-3 text-2xl font-bold text-white">{user?.name}</h1>
-            <p className="mt-1 text-sm text-slate-400">{user?.email}</p>
+            <h1 className="mt-2.5 text-2xl font-bold text-slate-900">
+              {user?.name}
+            </h1>
+            <p className="mt-1 text-sm text-slate-600">{user?.email}</p>
           </div>
 
           <button
             type="button"
             onClick={handleLogout}
-            className="rounded-lg border border-slate-700 bg-slate-950 px-4 py-2 text-xs font-semibold text-slate-200 hover:border-rose-500/50 hover:text-rose-400"
+            className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700"
           >
             Logout
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="mt-6 space-y-4 border-t border-slate-800 pt-6">
+        <form
+          onSubmit={handleSave}
+          className="mt-6 space-y-4 border-t border-slate-200 pt-6"
+        >
           <div>
             <label
               htmlFor="profile-name"
-              className="block text-xs font-medium text-slate-300"
+              className="block text-xs font-semibold text-slate-700"
             >
               Display Name
             </label>
@@ -67,21 +78,24 @@ export default function ProfilePage() {
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+              className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder-slate-400 focus:border-[#007A4D] focus:outline-none focus:ring-1 focus:ring-[#007A4D]"
             />
           </div>
 
           {errorMessage && (
             <p
               role="alert"
-              className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300"
+              className="rounded-md border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800"
             >
               {errorMessage}
             </p>
           )}
 
           {statusMessage && (
-            <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300">
+            <p
+              role="status"
+              className="rounded-md border border-[#B7E1CD] bg-[#E6F4EE] p-3 text-xs font-medium text-[#005C3A]"
+            >
               {statusMessage}
             </p>
           )}
@@ -89,7 +103,7 @@ export default function ProfilePage() {
           <button
             type="submit"
             disabled={saving}
-            className="rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+            className="rounded-md bg-[#007A4D] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#00633E] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {saving ? 'Saving...' : 'Save Name'}
           </button>
