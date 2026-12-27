@@ -186,6 +186,7 @@ class SportScoreIntegrationTests(APITestCase):
 
         self.assertEqual(res1.status_code, status.HTTP_200_OK)
         self.assertEqual(res1.data['attribution'], 'Powered by SportScore')
+        self.assertTrue(res1.data.get('fetched_at'))
         self.assertFalse(res1.data['match']['has_ball_by_ball'])
         self.assertEqual(res1.data['match']['balls'], [])
         self.assertEqual(res1.data['match']['scorecard']['innings'][0]['batting'][0]['name'], 'Pat Cummins')
@@ -217,3 +218,95 @@ class SportScoreIntegrationTests(APITestCase):
             res_detail = self.client.get(detail_url)
 
         self.assertEqual(res_detail.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_stale_fallback_unavailable_scores_and_strict_live_filter(self):
+        live_payload = {
+            'sport': 'cricket',
+            'date': '2026-12-27',
+            'matches': [
+                {
+                    'home': 'India',
+                    'away': 'Sri Lanka',
+                    'home_score_text': '259/6',
+                    'away_score_text': '172/6',
+                    'status': 'live',
+                    'status_text': '1st innings (away)',
+                    'url': '/cricket/match/india-vs-sri-lanka/',
+                    'home_innings': [{'runs': 259, 'wickets': 6, 'overs': '20', 'super_over': False}],
+                    'away_innings': [{'runs': 172, 'wickets': 6, 'overs': '15', 'super_over': False}],
+                },
+                {
+                    'home': 'Western Province',
+                    'away': 'Rocks',
+                    'home_score_text': '0/0',
+                    'away_score_text': '-',
+                    'status': 'live',
+                    'status_text': 'In progress',
+                    'url': '/cricket/match/western-province-vs-rocks/',
+                    'home_innings': [{'runs': 0, 'wickets': 0, 'overs': '0'}],
+                    'away_innings': [],
+                },
+                {
+                    'home': 'Done Team A',
+                    'away': 'Done Team B',
+                    'status': 'finished',
+                    'url': '/cricket/match/done-a-vs-b/',
+                },
+            ],
+        }
+
+        with patch('urllib.request.urlopen', return_value=_FakeUrlResponse(live_payload)):
+            res_live = self.client.get(f'{self.real_list_url}?status=live')
+
+        self.assertEqual(res_live.status_code, status.HTTP_200_OK)
+        # Finished match must never appear under status=live
+        slugs = [m['slug'] for m in res_live.data['matches']]
+        self.assertEqual(slugs, ['india-vs-sri-lanka', 'western-province-vs-rocks'])
+        self.assertEqual(res_live.data['matches'][0]['home_innings'][0]['run_rate'], 12.95)
+        self.assertEqual(res_live.data['matches'][0]['current_innings']['batting_team'], 'Sri Lanka')
+        self.assertTrue(res_live.data['matches'][0]['score_available'])
+        self.assertFalse(res_live.data['matches'][1]['score_available'])
+        self.assertIsNone(res_live.data['matches'][1]['home_score'])
+
+        # Simulate fresh cache expiry while stale cache still holds last valid response
+        cache.delete('sportscore:cricket:live')
+        with patch('urllib.request.urlopen', side_effect=TimeoutError('slow upstream')):
+            res_stale = self.client.get(f'{self.real_list_url}?status=live')
+
+        self.assertEqual(res_stale.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_stale.data['stale'])
+        self.assertEqual(len(res_stale.data['matches']), 2)
+
+    def test_rate_limit_429_and_logos_provider_id_stats_mapping(self):
+        http_429 = urllib.error.HTTPError(
+            url='https://sportscore.com/api/v1/cricket/live/',
+            code=429,
+            msg='Too Many Requests',
+            hdrs={},
+            fp=BytesIO(b'{}'),
+        )
+        with patch('urllib.request.urlopen', side_effect=http_429):
+            res_429 = self.client.get(f'{self.real_list_url}?status=live')
+        self.assertEqual(res_429.status_code, 429)
+
+        detail_payload = {
+            'sport': 'cricket',
+            'match': {
+                'id': 'dn1m1kcg891xqoe',
+                'home': 'Australia',
+                'away': 'New Zealand',
+                'home_logo': 'https://img.example.com/aus.png',
+                'away_logo': 'https://img.example.com/nz.png',
+                'status': 'live',
+                'url': '/cricket/match/australia-vs-new-zealand/',
+                'home_innings': [{'runs': 228, 'wickets': 10, 'overs': '75.4'}],
+                'stats': [{'name': 'Run Rate', 'home': '3.02', 'away': '2.42'}],
+            },
+        }
+        url = reverse('real-match-detail', kwargs={'slug': 'australia-vs-new-zealand'})
+        with patch('urllib.request.urlopen', return_value=_FakeUrlResponse(detail_payload)):
+            res_det = self.client.get(url)
+        self.assertEqual(res_det.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_det.data['match']['provider_id'], 'dn1m1kcg891xqoe')
+        self.assertEqual(res_det.data['match']['home_logo'], 'https://img.example.com/aus.png')
+        self.assertEqual(res_det.data['match']['stats'][0]['name'], 'Run Rate')

@@ -432,3 +432,164 @@ class AiCommentaryAndAskMatchTests(TransactionTestCase):
         self.assertEqual(sum_res.status_code, status.HTTP_200_OK)
         self.assertTrue(sum_res.data['available'])
         self.assertIn('Completed match', sum_res.data['summary']['match_situation'])
+
+    @override_settings(GEMINI_API_KEY='test-gemini-key')
+    @patch('ai_services.client.urllib.request.urlopen')
+    def test_ask_playing_xi_batting_bowling_stats_followups_and_match_isolation(self, mock_urlopen):
+        # Configure confirmed Playing XI (team_a) and predicted lineup (team_b) on match 1
+        self.match.lineups = {
+            'team_a': {
+                'status': 'confirmed',
+                'playing_xi': [
+                    {'name': 'Rohit Sharma', 'role': 'Batter', 'is_captain': True},
+                    {'name': 'KL Rahul', 'role': 'Wicketkeeper', 'is_wicketkeeper': True},
+                    {'name': 'Virat Kohli', 'role': 'Batter'},
+                ],
+                'substitutes': [{'name': 'Shubman Gill', 'role': 'Batter'}],
+            },
+            'team_b': {
+                'status': 'predicted',
+                'playing_xi': ['Pat Cummins', 'Mitchell Starc'],
+            },
+        }
+        self.match.save(update_fields=['lineups'])
+
+        with override_settings(GEMINI_API_KEY=''):
+            self._post_ball({'runs': 4, 'batsman': 'Rohit Sharma', 'bowler': 'Mitchell Starc'})
+            self._post_ball({'runs': 6, 'batsman': 'Rohit Sharma', 'bowler': 'Mitchell Starc'})
+            self._post_ball({'runs': 0, 'batsman': 'Rohit Sharma', 'bowler': 'Mitchell Starc', 'is_wicket': True, 'wicket_details': {'kind': 'bowled', 'batsman': 'Rohit Sharma'}})
+
+        # Separate isolated Match B without lineups or deliveries
+        match_b = Match.objects.create(
+            team_a='England',
+            team_b='Pakistan',
+            status=Match.Status.UPCOMING,
+            venue='Lords',
+            start_time=self.match.start_time,
+        )
+
+        mock_urlopen.side_effect = [
+            _gemini_text_response({'answer': 'Confirmed India Playing XI includes Rohit Sharma (c), KL Rahul (wk), Virat Kohli. Sub: Shubman Gill.'}),
+            _gemini_text_response({'answer': 'Rohit Sharma scored 10 runs off 3 balls (SR 333.33, 1 four, 1 six). Mitchell Starc: 0.3-0-10-1 (Econ 20.0).'}),
+            _gemini_text_response({'answer': 'In the follow-up, Rohit Sharma hit 1 six and 1 four before being bowled.'}),
+            _gemini_text_response({'answer': 'Official Playing XI / lineup data has not been provided by the match data source for England vs Pakistan.'}),
+        ]
+
+        self._auth_as(self.fan_token)
+        ask_url_a = reverse('match-ask', kwargs={'match_id': self.match.id})
+        ask_url_b = reverse('match-ask', kwargs={'match_id': match_b.id})
+
+        # 1. Informal Playing XI question on Match A
+        res1 = self.api_client.post(
+            ask_url_a,
+            {'question': 'What is the 11 of India in this match?'},
+            format='json',
+        )
+        self.assertEqual(res1.status_code, status.HTTP_200_OK)
+        self.assertIn('Rohit Sharma', res1.data['answer'])
+        prompt1 = json.loads(mock_urlopen.call_args_list[0][0][0].data.decode('utf-8'))['contents'][0]['parts'][0]['text']
+        self.assertIn('confirmed_playing_xi', prompt1)
+        self.assertIn('KL Rahul', prompt1)
+        self.assertIn('Shubman Gill', prompt1)
+        self.assertIn('"lineup_status": "predicted"', prompt1)
+
+        # 2. Batting & Bowling statistics in Match A prompt
+        res2 = self.api_client.post(
+            ask_url_a,
+            {'question': 'Who is top scorer, their strike rate, and best bowling figures?'},
+            format='json',
+        )
+        self.assertEqual(res2.status_code, status.HTTP_200_OK)
+        prompt2 = json.loads(mock_urlopen.call_args_list[1][0][0].data.decode('utf-8'))['contents'][0]['parts'][0]['text']
+        self.assertIn('"strike_rate": 333.33', prompt2)
+        self.assertIn('"economy": 20.0', prompt2)
+        self.assertIn('"fours": 1', prompt2)
+
+        # 3. Follow-up question includes prior history
+        res3 = self.api_client.post(
+            ask_url_a,
+            {
+                'question': 'How did he get out?',
+                'history': [
+                    {
+                        'question': 'Who is top scorer, their strike rate, and best bowling figures?',
+                        'answer': res2.data['answer'],
+                    }
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(res3.status_code, status.HTTP_200_OK)
+        prompt3 = json.loads(mock_urlopen.call_args_list[2][0][0].data.decode('utf-8'))['contents'][0]['parts'][0]['text']
+        self.assertIn('Conversation History for this Match', prompt3)
+        self.assertIn('How did he get out?', prompt3)
+
+        # 4. Match ID isolation & missing lineup info on Match B
+        res4 = self.api_client.post(
+            ask_url_b,
+            {'question': 'What is the 11 of England?'},
+            format='json',
+        )
+        self.assertEqual(res4.status_code, status.HTTP_200_OK)
+        prompt4 = json.loads(mock_urlopen.call_args_list[3][0][0].data.decode('utf-8'))['contents'][0]['parts'][0]['text']
+        self.assertIn('England vs Pakistan', prompt4)
+        self.assertNotIn('Rohit Sharma', prompt4)
+        self.assertIn('"lineup_status": "unavailable"', prompt4)
+
+    @override_settings(GEMINI_API_KEY='test-gemini-key')
+    @patch('ai_services.ask.get_real_match_detail')
+    @patch('ai_services.client.urllib.request.urlopen')
+    def test_real_sportscore_match_ask_endpoint_and_failure_handling(self, mock_urlopen, mock_get_real):
+        mock_get_real.return_value = {
+            'provider': 'SportScore',
+            'attribution': 'Powered by SportScore',
+            'match': {
+                'slug': 'england-vs-south-africa',
+                'home': 'England',
+                'away': 'South Africa',
+                'status': 'completed',
+                'status_text': 'Finished',
+                'result_text': 'South Africa won by 5 wickets',
+                'winner': 'South Africa',
+                'competition': 'Test Series',
+                'venue': 'Lords',
+                'venue_city': 'London',
+                'time': '2026-12-27T10:00:00Z',
+                'lineups': None,
+                'home_innings': [{'runs': 247, 'wickets': 10, 'overs': '75.4'}],
+                'away_innings': [{'runs': 259, 'wickets': 8, 'overs': '57.5'}],
+                'scorecard': {
+                    'innings': [
+                        {
+                            'inning': 1,
+                            'batting_runs': 247,
+                            'extras': 10,
+                            'batting': [{'name': 'Joe Root', 'runs': 82, 'balls': 120, 'fours': 9, 'sixes': 0, 'sr': '68.33', 'out': True, 'dismissal': 'b Rabada'}],
+                            'bowling': [{'name': 'Kagiso Rabada', 'overs': '20', 'maidens': 4, 'runs': 52, 'wickets': 5, 'econ': '2.60'}],
+                        }
+                    ]
+                },
+                'balls': [],
+            },
+        }
+        mock_urlopen.return_value = _gemini_text_response({
+            'answer': '- Joe Root top-scored with 82 (SR 68.33).\n- Official Playing XI was not provided by SportScore.'
+        })
+
+        self._auth_as(self.fan_token)
+        url = reverse('real-match-ask', kwargs={'slug': 'england-vs-south-africa'})
+        res = self.api_client.post(
+            url,
+            {'question': 'What is the 11 of England and who took most wickets?'},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertIn('Joe Root', res.data['answer'])
+        prompt = json.loads(mock_urlopen.call_args[0][0].data.decode('utf-8'))['contents'][0]['parts'][0]['text']
+        self.assertIn('Kagiso Rabada', prompt)
+        self.assertIn('"lineup_status": "unavailable"', prompt)
+
+        # Gemini HTTP error handling returns clean 503
+        mock_urlopen.side_effect = OSError('Network failure')
+        fail_res = self.api_client.post(url, {'question': 'Top scorer?'}, format='json')
+        self.assertEqual(fail_res.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)

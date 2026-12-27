@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MatchCardSkeleton } from '../components/Loading';
 import { useAuth } from '../context/useAuth';
@@ -77,18 +77,36 @@ function getTeamScore(match, teamName) {
   return '-';
 }
 
-function formatRealTeamScore(inningsList, fallbackScore, status) {
+function isMeaningfulRealInnings(inn) {
+  const overs = String(inn?.overs ?? '').trim();
+  return (
+    Number(inn?.runs || 0) > 0 ||
+    Number(inn?.wickets || 0) > 0 ||
+    (overs !== '' && overs !== '0' && overs !== '0.0')
+  );
+}
+
+function formatRealTeamScore(inningsList, fallbackScore, status, scoreAvailable) {
   if (Array.isArray(inningsList) && inningsList.length > 0) {
-    return inningsList
-      .map((inn) =>
-        inn.overs
-          ? `${inn.runs}/${inn.wickets} (${inn.overs} ov)`
-          : `${inn.runs}/${inn.wickets}`
-      )
-      .join(' & ');
+    const active = inningsList.filter(isMeaningfulRealInnings);
+    if (active.length > 0) {
+      return active
+        .map((inn) =>
+          inn.overs
+            ? `${inn.runs}/${inn.wickets} (${inn.overs} ov)`
+            : `${inn.runs}/${inn.wickets}`
+        )
+        .join(' & ');
+    }
   }
-  if (fallbackScore) return String(fallbackScore);
-  return status === 'upcoming' ? 'Scheduled' : 'Yet to bat';
+  if (fallbackScore && fallbackScore !== '-' && fallbackScore !== '0/0') {
+    return String(fallbackScore);
+  }
+  if (status === 'upcoming') return 'Scheduled';
+  if (status === 'live' && scoreAvailable === false) {
+    return 'Live score temporarily unavailable';
+  }
+  return 'Yet to bat';
 }
 
 function RealMatchCard({ match, horizontal = false }) {
@@ -108,26 +126,54 @@ function RealMatchCard({ match, horizontal = false }) {
 
       <div className="mt-5 space-y-3">
         <div className="flex items-center justify-between gap-3">
-          <span className="min-w-0 truncate text-sm font-bold text-slate-900 group-hover:text-[#087044]">
-            {match.home}
-          </span>
+          <div className="flex min-w-0 items-center gap-2">
+            {match.home_logo && (
+              <img
+                src={match.home_logo}
+                alt=""
+                loading="lazy"
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none';
+                }}
+                className="h-5 w-5 shrink-0 rounded-full object-contain"
+              />
+            )}
+            <span className="min-w-0 truncate text-sm font-bold text-slate-900 group-hover:text-[#087044]">
+              {match.home}
+            </span>
+          </div>
           <span className="score-number shrink-0 font-mono text-base text-slate-900">
             {formatRealTeamScore(
               match.home_innings,
               match.home_score,
-              match.status
+              match.status,
+              match.score_available
             )}
           </span>
         </div>
         <div className="flex items-center justify-between gap-3">
-          <span className="min-w-0 truncate text-sm font-bold text-slate-900 group-hover:text-[#087044]">
-            {match.away}
-          </span>
-          <span className="shrink-0 font-mono text-base font-bold tabular-nums text-slate-700">
+          <div className="flex min-w-0 items-center gap-2">
+            {match.away_logo && (
+              <img
+                src={match.away_logo}
+                alt=""
+                loading="lazy"
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none';
+                }}
+                className="h-5 w-5 shrink-0 rounded-full object-contain"
+              />
+            )}
+            <span className="min-w-0 truncate text-sm font-bold text-slate-900 group-hover:text-[#087044]">
+              {match.away}
+            </span>
+          </div>
+          <span className="score-number shrink-0 font-mono text-base font-bold tabular-nums text-slate-700">
             {formatRealTeamScore(
               match.away_innings,
               match.away_score,
-              match.status
+              match.status,
+              match.score_available
             )}
           </span>
         </div>
@@ -167,9 +213,14 @@ export default function HomePage() {
   const [realMatchesState, setRealMatchesState] = useState({
     loading: true,
     error: '',
+    refreshError: '',
     items: [],
     attribution: 'Powered by SportScore',
+    lastUpdatedAt: '',
+    stale: false,
   });
+  const realSeqRef = useRef(0);
+  const realInFlightRef = useRef(false);
   const [fanSummary, setFanSummary] = useState(null);
 
   useEffect(() => {
@@ -222,30 +273,67 @@ export default function HomePage() {
   useEffect(() => {
     const controller = new AbortController();
     const filterValue = statusFilter === 'all' ? undefined : statusFilter;
+    const reqSeq = ++realSeqRef.current;
+    realInFlightRef.current = true;
 
     fetchRealMatches({ status: filterValue, signal: controller.signal })
       .then((data) => {
+        if (reqSeq !== realSeqRef.current) return;
+        const incoming = Array.isArray(data?.matches) ? data.matches : [];
+        const strictlyFiltered =
+          filterValue === 'live'
+            ? incoming.filter((m) => m.status === 'live')
+            : filterValue === 'upcoming'
+              ? incoming.filter((m) => m.status === 'upcoming')
+              : filterValue === 'completed'
+                ? incoming.filter((m) => m.status === 'completed')
+                : incoming;
+
         setRealMatchesState({
           loading: false,
           error: '',
-          items: Array.isArray(data?.matches) ? data.matches : [],
+          refreshError: '',
+          items: strictlyFiltered,
           attribution: data?.attribution || 'Powered by SportScore',
+          lastUpdatedAt: data?.fetched_at || new Date().toISOString(),
+          stale: Boolean(data?.stale),
         });
       })
       .catch((err) => {
-        if (err.name === 'AbortError') return;
-        setRealMatchesState((prev) => ({
-          loading: false,
-          error:
+        if (err.name === 'AbortError' || reqSeq !== realSeqRef.current) return;
+        setRealMatchesState((prev) => {
+          const hasExisting = prev.items.length > 0;
+          const msg =
             err.message ||
-            'Live SportScore cricket feed is currently unavailable.',
-          items: [],
-          attribution: prev.attribution || 'Powered by SportScore',
-        }));
+            'Live SportScore cricket feed is currently unavailable.';
+          return {
+            ...prev,
+            loading: false,
+            // Preserve valid previously loaded matches on temporary refresh failure
+            error: hasExisting ? '' : msg,
+            refreshError: hasExisting ? msg : '',
+            attribution: prev.attribution || 'Powered by SportScore',
+          };
+        });
+      })
+      .finally(() => {
+        if (reqSeq === realSeqRef.current) {
+          realInFlightRef.current = false;
+        }
       });
 
     return () => controller.abort();
   }, [statusFilter, realReloadKey]);
+
+  // Automatic 30s background refresh without overlapping polls
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (!realInFlightRef.current) {
+        setRealReloadKey((prev) => prev + 1);
+      }
+    }, 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!isFan) return undefined;
@@ -276,7 +364,9 @@ export default function HomePage() {
   }
 
   function handleRealRetry() {
-    setRealMatchesState((prev) => ({ ...prev, loading: true, error: '' }));
+    if (realMatchesState.items.length === 0) {
+      setRealMatchesState((prev) => ({ ...prev, loading: true, error: '' }));
+    }
     setRealReloadKey((prev) => prev + 1);
   }
 
@@ -459,14 +549,35 @@ export default function HomePage() {
 
       {/* Real SportScore Matches Section */}
       <section className="space-y-4">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-bold uppercase tracking-wide text-slate-900">
             Live &amp; Today&apos;s Cricket
           </h2>
-          <span className="text-xs text-slate-500">
-            Official Fixtures &amp; Results
-          </span>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+            {realMatchesState.lastUpdatedAt && (
+              <span>
+                Updated {formatMatchTime(realMatchesState.lastUpdatedAt)}
+                {realMatchesState.stale ? ' (cached)' : ''}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handleRealRetry}
+              className="rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#007A4D] hover:text-[#007A4D]"
+            >
+              Refresh
+            </button>
+          </div>
         </div>
+
+        {realMatchesState.refreshError && (
+          <p
+            aria-live="polite"
+            className="rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900"
+          >
+            {realMatchesState.refreshError} Showing last successful update.
+          </p>
+        )}
 
         {realMatchesState.loading ? (
           <MatchCardSkeleton count={2} />

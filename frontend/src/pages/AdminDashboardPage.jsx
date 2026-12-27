@@ -6,6 +6,7 @@ import {
   createMatchInnings,
   fetchMatchDetail,
   fetchMatches,
+  recordMatchBall,
   simulateMatch,
 } from '../services/api';
 
@@ -72,6 +73,14 @@ export default function AdminDashboardPage() {
   const [simResult, setSimResult] = useState(null);
   const simInFlightRef = useRef(false);
 
+  const [ballPreset, setBallPreset] = useState('dot');
+  const [ballBatsman, setBallBatsman] = useState('');
+  const [ballBowler, setBallBowler] = useState('');
+  const [ballCommentary, setBallCommentary] = useState('');
+  const [recordingBall, setRecordingBall] = useState(false);
+  const [ballError, setBallError] = useState('');
+  const [ballSuccess, setBallSuccess] = useState('');
+
   useEffect(() => {
     const controller = new AbortController();
 
@@ -130,6 +139,8 @@ export default function AdminDashboardPage() {
     setInningsSuccess('');
     setSimError('');
     setSimResult(null);
+    setBallError('');
+    setBallSuccess('');
   }
 
   async function handleCreateMatch(event) {
@@ -237,6 +248,49 @@ export default function AdminDashboardPage() {
     } finally {
       simInFlightRef.current = false;
       setSimulating(false);
+    }
+  }
+
+  async function handleRecordBall(event) {
+    event.preventDefault();
+    const activeMatch = detailState.match;
+    if (!activeMatch || recordingBall) return;
+
+    const presets = {
+      dot: { runs: 0, extra_type: 'none', is_wicket: false },
+      '1': { runs: 1, extra_type: 'none', is_wicket: false },
+      '2': { runs: 2, extra_type: 'none', is_wicket: false },
+      '3': { runs: 3, extra_type: 'none', is_wicket: false },
+      '4': { runs: 4, extra_type: 'none', is_wicket: false },
+      '6': { runs: 6, extra_type: 'none', is_wicket: false },
+      wide: { runs: 0, extras: 1, extra_type: 'wide', is_wicket: false },
+      no_ball: { runs: 0, extras: 1, extra_type: 'no_ball', is_wicket: false },
+      wicket: { runs: 0, extra_type: 'none', is_wicket: true },
+    };
+    const chosen = presets[ballPreset] || presets.dot;
+
+    setRecordingBall(true);
+    setBallError('');
+    setBallSuccess('');
+    try {
+      const resp = await recordMatchBall(activeMatch.id, {
+        ...chosen,
+        batsman: ballBatsman,
+        bowler: ballBowler,
+        commentary: ballCommentary,
+      });
+      const d = resp?.delivery;
+      setBallSuccess(
+        d
+          ? `Recorded Inn ${d.innings_number} (${d.over_number}.${d.ball_number}) — live scoreboard & predictions updated.`
+          : 'Live delivery recorded.'
+      );
+      setBallCommentary('');
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setBallError(formatApiError(err, 'Could not record delivery.'));
+    } finally {
+      setRecordingBall(false);
     }
   }
 
@@ -620,6 +674,134 @@ export default function AdminDashboardPage() {
                     {creatingInnings ? 'Starting Innings...' : 'Start Innings'}
                   </button>
                 </form>
+              </section>
+
+              <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div>
+                    <h3 className="text-sm font-bold uppercase tracking-wide text-slate-900">
+                      Record Live Ball
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Bowl one delivery at a time to update scores, predictions, and WebSocket viewers in real time.
+                    </p>
+                  </div>
+                </div>
+
+                {!activeMatch.current_innings ? (
+                  <p className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                    Start an innings first to record ball-by-ball deliveries.
+                  </p>
+                ) : activeMatch.status === 'completed' ? (
+                  <p className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                    Match is completed; ball recording is closed.
+                  </p>
+                ) : (
+                  <form onSubmit={handleRecordBall} className="mt-4 space-y-3.5">
+                    {ballError && (
+                      <p
+                        role="alert"
+                        className="rounded-md border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800"
+                      >
+                        {ballError}
+                      </p>
+                    )}
+                    {ballSuccess && (
+                      <p
+                        role="status"
+                        className="rounded-md border border-[#B7E1CD] bg-[#E6F4EE] p-3 text-xs font-medium text-[#005C3A]"
+                      >
+                        {ballSuccess}
+                      </p>
+                    )}
+
+                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+                      {[
+                        { id: 'dot', label: 'Dot (0)' },
+                        { id: '1', label: '1 Run' },
+                        { id: '2', label: '2 Runs' },
+                        { id: '3', label: '3 Runs' },
+                        { id: '4', label: 'Four (4)' },
+                        { id: '6', label: 'Six (6)' },
+                        { id: 'wide', label: 'Wide (+1)' },
+                        { id: 'no_ball', label: 'No-ball (+1)' },
+                        { id: 'wicket', label: 'Wicket' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setBallPreset(opt.id)}
+                          className={`rounded border px-2.5 py-2 text-xs font-semibold transition-colors ${
+                            ballPreset === opt.id
+                              ? 'border-[#007A4D] bg-[#E6F4EE] text-[#006B44]'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <div>
+                        <label
+                          htmlFor="admin-ball-batsman"
+                          className="block text-xs font-semibold text-slate-700"
+                        >
+                          Batsman (optional)
+                        </label>
+                        <input
+                          id="admin-ball-batsman"
+                          type="text"
+                          value={ballBatsman}
+                          onChange={(e) => setBallBatsman(e.target.value)}
+                          placeholder="e.g. Virat Kohli"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-[#007A4D] focus:outline-none focus:ring-1 focus:ring-[#007A4D]"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="admin-ball-bowler"
+                          className="block text-xs font-semibold text-slate-700"
+                        >
+                          Bowler (optional)
+                        </label>
+                        <input
+                          id="admin-ball-bowler"
+                          type="text"
+                          value={ballBowler}
+                          onChange={(e) => setBallBowler(e.target.value)}
+                          placeholder="e.g. Wanindu Hasaranga"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-[#007A4D] focus:outline-none focus:ring-1 focus:ring-[#007A4D]"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="admin-ball-commentary"
+                          className="block text-xs font-semibold text-slate-700"
+                        >
+                          Commentary (blank = AI)
+                        </label>
+                        <input
+                          id="admin-ball-commentary"
+                          type="text"
+                          value={ballCommentary}
+                          onChange={(e) => setBallCommentary(e.target.value)}
+                          placeholder="Auto Gemini if blank"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-[#007A4D] focus:outline-none focus:ring-1 focus:ring-[#007A4D]"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={recordingBall}
+                      className="rounded-md bg-[#007A4D] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#00633E] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {recordingBall ? 'Recording Delivery...' : 'Bowl Live Ball'}
+                    </button>
+                  </form>
+                )}
               </section>
 
               <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-xs">

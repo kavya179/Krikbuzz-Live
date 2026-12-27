@@ -384,4 +384,99 @@ describe('Phase 9.3: Admin Dashboard Integration', () => {
     );
     expect(await screen.findByText(/Not found \(404\)/i)).toBeInTheDocument();
   });
+
+  it('allows admin to record a single live ball delivery and refreshes scoreboard', async () => {
+    window.sessionStorage.setItem('krikbuzz_refresh_token', 'admin-refresh');
+    setTokens({ access: 'admin-access', refresh: 'admin-refresh' });
+
+    const innings1 = {
+      id: 901,
+      match: 50,
+      innings_number: 1,
+      batting_team: 'India',
+      bowling_team: 'SL',
+      total_runs: 0,
+      wickets: 0,
+      legal_balls: 0,
+      overs: '0.0',
+      run_rate: 0.0,
+    };
+    let currentMatch = {
+      id: 50,
+      team_a: 'India',
+      team_b: 'SL',
+      venue: 'Wankhede',
+      status: 'live',
+      start_time: '2026-12-27T10:00:00Z',
+      current_innings: innings1,
+      innings: [innings1],
+    };
+
+    const recordedPayloads = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init = {}) => {
+        const urlStr = String(url);
+        const method = (init.method || 'GET').toUpperCase();
+        if (urlStr.endsWith('/auth/me/')) return jsonResponse(ADMIN_USER);
+        if (urlStr.endsWith('/matches/') && method === 'GET') {
+          return jsonResponse([currentMatch]);
+        }
+        if (urlStr.endsWith('/matches/50/') && method === 'GET') {
+          return jsonResponse(currentMatch);
+        }
+        if (urlStr.endsWith('/matches/50/balls/') && method === 'POST') {
+          recordedPayloads.push(JSON.parse(init.body));
+          const updatedInnings = {
+            ...innings1,
+            total_runs: 4,
+            legal_balls: 1,
+            overs: '0.1',
+            run_rate: 24.0,
+          };
+          currentMatch = {
+            ...currentMatch,
+            current_innings: updatedInnings,
+            innings: [updatedInnings],
+          };
+          return jsonResponse(
+            {
+              delivery: {
+                id: 1,
+                innings_number: 1,
+                over_number: 0,
+                ball_number: 1,
+                runs: 4,
+              },
+            },
+            201
+          );
+        }
+        return jsonResponse({ detail: 'Not found' }, 404);
+      })
+    );
+
+    const user = userEvent.setup();
+    renderAt('/admin');
+
+    expect(
+      await screen.findByRole('heading', { name: /India vs SL/i })
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Four \(4\)/i }));
+    await user.type(screen.getByLabelText(/Batsman/i), 'Virat Kohli');
+    await user.click(screen.getByRole('button', { name: /Bowl Live Ball/i }));
+
+    expect(
+      await screen.findByText(/Recorded Inn 1 \(0\.1\) — live scoreboard & predictions updated\./i)
+    ).toBeInTheDocument();
+    expect(recordedPayloads[0]).toEqual({
+      runs: 4,
+      extra_type: 'none',
+      is_wicket: false,
+      batsman: 'Virat Kohli',
+    });
+    expect(await screen.findByText('4/0')).toBeInTheDocument();
+  });
 });

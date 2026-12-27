@@ -374,10 +374,26 @@ export function sendMatchChatMessage(matchId, { text }) {
   });
 }
 
-export function askMatchQuestion(matchId, { question }) {
+export function askMatchQuestion(matchId, { question, history = [] }) {
+  const body = { question };
+  if (Array.isArray(history) && history.length > 0) {
+    body.history = history;
+  }
   return apiRequest(`/matches/${encodeURIComponent(matchId)}/ask/`, {
     method: 'POST',
-    body: { question },
+    body,
+    auth: true,
+  });
+}
+
+export function askRealMatchQuestion(slug, { question, history = [] }) {
+  const body = { question };
+  if (Array.isArray(history) && history.length > 0) {
+    body.history = history;
+  }
+  return apiRequest(`/matches/real/${encodeURIComponent(slug)}/ask/`, {
+    method: 'POST',
+    body,
     auth: true,
   });
 }
@@ -414,6 +430,42 @@ export function simulateMatch(
     body.seed = Number(seed);
   }
   return apiRequest(`/matches/${encodeURIComponent(matchId)}/simulate/`, {
+    method: 'POST',
+    body,
+    auth: true,
+  });
+}
+
+export function recordMatchBall(
+  matchId,
+  {
+    runs = 0,
+    extras,
+    extra_type = 'none',
+    is_wicket = false,
+    batsman = '',
+    bowler = '',
+    commentary = '',
+  } = {}
+) {
+  const body = {
+    runs: Number(runs),
+    extra_type,
+    is_wicket: Boolean(is_wicket),
+  };
+  if (extras !== undefined) {
+    body.extras = Number(extras);
+  }
+  if (batsman && batsman.trim()) {
+    body.batsman = batsman.trim();
+  }
+  if (bowler && bowler.trim()) {
+    body.bowler = bowler.trim();
+  }
+  if (commentary && commentary.trim()) {
+    body.commentary = commentary.trim();
+  }
+  return apiRequest(`/matches/${encodeURIComponent(matchId)}/balls/`, {
     method: 'POST',
     body,
     auth: true,

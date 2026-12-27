@@ -413,3 +413,36 @@ class MatchAndScoreboardTests(APITestCase):
 
         blocked = self.client.post(balls_url, {'runs': 1}, format='json')
         self.assertEqual(blocked.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_required_phase9_endpoints_accept_without_trailing_slash(self):
+        self._auth_as(None)
+        self.assertEqual(self.client.get('/api/health').status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.get('/api/matches').status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            self.client.post('/api/auth/login', {}, format='json').status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.post('/api/auth/signup', {}, format='json').status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        match = Match.objects.create(
+            team_a='India',
+            team_b='SL',
+            status=Match.Status.LIVE,
+            venue='Wankhede',
+            start_time=timezone.now() + timedelta(hours=1),
+        )
+        self.assertEqual(
+            self.client.get(f'/api/matches/{match.id}/balls?since=0').status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.get(f'/api/matches/{match.id}/leaderboard').status_code,
+            status.HTTP_200_OK,
+        )
+        # Unauthenticated POST hits DRF auth (401), proving route resolved without 404/500
+        for suffix in ('predictions', 'chat', 'ask', 'simulate'):
+            res = self.client.post(f'/api/matches/{match.id}/{suffix}', {}, format='json')
+            self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)

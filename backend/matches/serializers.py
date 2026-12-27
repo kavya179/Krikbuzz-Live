@@ -131,6 +131,7 @@ class MatchDetailSerializer(serializers.ModelSerializer):
             'result',
             'current_innings',
             'innings',
+            'lineups',
             'created_at',
             'updated_at',
         )
@@ -149,6 +150,7 @@ class MatchWriteSerializer(serializers.ModelSerializer):
             'venue',
             'start_time',
             'current_innings',
+            'lineups',
         )
         read_only_fields = ('id',)
 

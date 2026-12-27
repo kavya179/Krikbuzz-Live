@@ -9,7 +9,11 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from ai_services.ask import AskMatchServiceUnavailableError, answer_match_question
+from ai_services.ask import (
+    AskMatchServiceUnavailableError,
+    answer_match_question,
+    answer_real_match_question,
+)
 from ai_services.serializers import AskMatchSerializer
 from ai_services.summary import MatchSummaryServiceError, get_or_generate_match_summary
 from matches.models import Match
@@ -28,8 +32,36 @@ class MatchAskView(APIView):
         serializer.is_valid(raise_exception=True)
 
         question = serializer.validated_data['question']
+        history = serializer.validated_data.get('history') or []
         try:
-            answer = answer_match_question(match, question)
+            answer = answer_match_question(match, question, history=history)
+        except AskMatchServiceUnavailableError as exc:
+            return Response(
+                {
+                    'detail': str(exc),
+                    'code': exc.code,
+                },
+                status=exc.http_status,
+            )
+
+        return Response({'answer': answer}, status=status.HTTP_200_OK)
+
+
+class RealMatchAskView(APIView):
+    """Authenticated endpoint for asking factual questions about a SportScore match."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'ai_ask'
+
+    def post(self, request, slug):
+        serializer = AskMatchSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        question = serializer.validated_data['question']
+        history = serializer.validated_data.get('history') or []
+        try:
+            answer = answer_real_match_question(slug, question, history=history)
         except AskMatchServiceUnavailableError as exc:
             return Response(
                 {

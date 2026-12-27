@@ -41,6 +41,7 @@ class Match(models.Model):
         blank=True,
         related_name='active_for_matches',
     )
+    lineups = models.JSONField(default=dict, blank=True)
     is_simulating = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

@@ -1,76 +1,83 @@
-# Krikbuzz-Live
+# Krikbuzz Live
 
-A real-time cricket match centre featuring live scores, ball-by-ball commentary, AI-powered match insights, fan predictions, leaderboards, and interactive chat using React, Django, WebSockets, PostgreSQL, and Redis.
+**Krikbuzz Live** is a full-stack real-time cricket match centre and fan engagement platform built for the **AccioJob India AI Open**. It combines live external cricket data (SportScore), admin-operated real-time simulated/ball-by-ball fixtures over Django Channels WebSockets, deterministic ball-by-ball and over-by-over fan prediction games, leaderboards, moderated fan chat, and grounded Google Gemini AI features.
 
-## Project Structure
+---
 
-```text
-Krikbuzz-Live/
-├── backend/
-│   ├── config/          # Django project settings, ASGI, URL & WebSocket routing
-│   ├── accounts/        # Authentication & SimpleJWT routes
-│   ├── matches/         # Match centre & scoreboard app
-│   ├── predictions/     # Fan predictions app
-│   ├── chat/            # REST & WebSocket match chat app
-│   ├── ai_services/     # Gemini AI integration (later phase)
-│   ├── .env.example
-│   ├── manage.py
-│   └── requirements.txt
-├── frontend/
-│   ├── src/
-│   │   ├── components/  # Layout, Navbar, Footer, Loading
-│   │   ├── pages/       # HomePage, LoginPage, SignupPage, MatchDetailsPage
-│   │   └── services/    # API client helpers
-│   ├── .env.example
-│   ├── package.json
-│   └── vite.config.js
-├── docs/
-│   └── architecture.md
-├── .gitignore
-└── README.md
+## 1. Project Overview
+
+Krikbuzz Live separates interactive **PostgreSQL + WebSocket live/simulated fixtures** (`/matches/:id`) from **external real-world cricket fixtures** fetched via SportScore (`/matches/real/:slug`), reusing shared React UI components (`ScorecardPanel`, `AskMatchPanel`) while enforcing strict data integrity—real matches never fabricate missing ball-by-ball deliveries, and prediction points are evaluated strictly on the backend against committed `BallDelivery` rows.
+
+---
+
+## 2. Main Features
+
+- **JWT Role-Based Authentication**: Email signup & login using SimpleJWT (`fan` role enforced server-side on signup; `admin` role protected).
+- **Live & Completed Match Centre**: Real-time scoreboard, multi-innings scorecards, computed match result/winner summaries, ball-by-ball commentary feed, and persistent WebSocket updates (`/ws?matchId=<id>&since=<seq>`) with catch-up replay and duplicate prevention.
+- **External Real Cricket Integration (`SportScore`)**: Cached (60s) live matches, fixtures/results, detailed batting & bowling scorecards, 30-second live polling, `fetched_at` timestamps, and `"Powered by SportScore"` attribution.
+- **Next-Ball & Over Prediction Games**:
+  - 9 next-ball outcomes (`Dot ball`, `1 run`, `2 runs`, `3 runs`, `Four`, `Six`, `Wicket`, `Wide`, `No-ball`), `+10 pts` exact match, atomic locking, idempotent scoring, fan stats (`total_points`, `accuracy`), and `/leaderboard`.
+  - Classic over-bucket predictions (`0-5`, `6-10`, `11+`, awarding `10`/`3`/`0` pts).
+- **AI Features (Google Gemini)**:
+  - Asynchronous non-blocking one-line ball commentary saved per delivery.
+  - **Ask the Match** chatbot supporting Playing XI / lineups, captain/keeper/subs, batting/bowling statistics, target/chase context, analysis, and multi-turn session follow-ups.
+  - **AI Match Summary** (cached per match state) with innings overview, batting/bowling performance, wickets, match situation, and 3 key highlights.
+  - Fail-closed **Chat Moderation** (`HTTP 422` rejection + `5` msgs / `10s` rate limit).
+- **Admin Dashboard (`/admin`)**: Create fixtures, start innings, bowl individual live deliveries (`Record Live Ball`), or run atomic full-match simulations (`POST /api/matches/:id/simulate/`).
+
+---
+
+## 3. Technology Stack
+
+| Layer | Technology |
+|---|---|
+| **Frontend** | React 19, Vite, JavaScript, Tailwind CSS v4, React Router v7 |
+| **Backend** | Python 3.13, Django 6.1, Django REST Framework, SimpleJWT, Django Channels 4, Daphne ASGI, WhiteNoise |
+| **Database** | PostgreSQL |
+| **Cache / Realtime** | `InMemoryChannelLayer` + `LocMemCache` (local dev) / Redis (`channels-redis` + `RedisCache` in production) |
+| **AI & External Data** | Google Gemini REST API (`gemini-2.5-flash`), SportScore Cricket API (`KrikbuzzLive/1.0`) |
+| **Testing & Lint** | Django `APITestCase` / `TransactionTestCase` / `ChannelsLiveServerTestCase`, Vitest, React Testing Library, `oxlint` |
+
+---
+
+## 4. Prerequisites
+
+- Python `3.12+`
+- Node.js `20+` and `npm`
+- PostgreSQL `15+`
+- Redis `7+` *(optional for local Windows development when `USE_REDIS=False`; required in production when `DJANGO_DEBUG=False`)*
+
+---
+
+## 5. Complete Windows Local Setup Instructions
+
+```powershell
+git clone https://github.com/kavya179/Krikbuzz-Live.git
+cd Krikbuzz-Live
 ```
 
-## Prerequisites
-
-- Python 3.12+
-- Node.js 20+ and npm
-- PostgreSQL 15+
-- Redis 7+ (optional locally; required in production for multi-instance WebSockets and shared SportScore caching)
-
-## Environment Setup
-
-### 1. Backend (`backend/.env`)
-
-Copy `backend/.env.example` to `backend/.env` and update values for your local PostgreSQL instance:
+Copy environment templates (never commit `.env`):
 
 ```powershell
 Copy-Item backend\.env.example backend\.env
-```
-
-Local Windows development defaults (`DJANGO_DEBUG=True`, `USE_REDIS=False`) use Django's `InMemoryChannelLayer` and `LocMemCache`, so you can run the app and all tests without installing Redis or Docker.
-
-Key environment variables:
-- `DJANGO_DEBUG` — defaults to `False` if omitted; set `True` only for local development
-- `DJANGO_SECRET_KEY` — **required** cryptographically random key in production (`DEBUG=False`)
-- `DJANGO_ALLOWED_HOSTS` — **required** comma-separated hostnames in production (wildcard `*` rejected)
-- `CORS_ALLOWED_ORIGINS` & `CSRF_TRUSTED_ORIGINS` — comma-separated frontend origins
-- `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` — PostgreSQL credentials (`DB_PASSWORD` required when `DEBUG=False`)
-- `USE_REDIS` & `REDIS_URL` — `RedisCache` and `RedisChannelLayer` are automatically enabled when `DJANGO_DEBUG=False` (`REDIS_URL` required in production) or when `USE_REDIS=True`
-- `THROTTLE_AUTH_SIGNUP`, `THROTTLE_AUTH_LOGIN`, `THROTTLE_AI_ASK` — DRF rate limits (defaults: `10/hour`, `20/minute`, `20/hour`)
-- `DJANGO_SECURE_SSL_REDIRECT`, `DJANGO_SESSION_COOKIE_SECURE`, `DJANGO_CSRF_COOKIE_SECURE`, `DJANGO_SECURE_HSTS_SECONDS` — production HTTPS/proxy hardening (enabled automatically when `DEBUG=False`)
-- `GEMINI_API_KEY`, `GEMINI_MODEL` — Gemini API credentials for moderation, live commentary, and Ask the Match
-
-### 2. Frontend (`frontend/.env`)
-
-Copy `frontend/.env.example` to `frontend/.env` (optional locally; `api.js` defaults to `http://127.0.0.1:8000/api` and `ws://127.0.0.1:8000/ws`):
-
-```powershell
 Copy-Item frontend\.env.example frontend\.env
 ```
 
-## Installation & Running (Windows Local)
+---
 
-### Backend (Django + ASGI / Channels)
+## 6. PostgreSQL Database Setup
+
+Ensure PostgreSQL is running locally on port `5432` and create the database referenced in `backend/.env`:
+
+```sql
+CREATE DATABASE krikbuzz_live;
+```
+
+Update `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, and `DB_PORT` inside `backend/.env`.
+
+---
+
+## 7. Backend Installation and Startup (`backend/`)
 
 ```powershell
 cd backend
@@ -82,272 +89,14 @@ python manage.py migrate
 daphne -b 127.0.0.1 -p 8000 config.asgi:application
 ```
 
-*(You can also use `python manage.py runserver` during development; `daphne` is registered in `INSTALLED_APPS`.)*
-
-### Production Deployment Notes
-
-1. Set `DJANGO_DEBUG=False` and configure strong `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`, `DB_PASSWORD`, and `REDIS_URL`.
-2. Collect static files for WhiteNoise serving:
-   ```powershell
-   python manage.py collectstatic --noinput
-   ```
-3. Verify production configuration before starting Daphne:
-   ```powershell
-   python manage.py check --deploy
-   ```
-4. Build the React bundle (`cd frontend && npm run build`) and serve `frontend/dist/` behind HTTPS alongside your ASGI backend (`daphne -b 0.0.0.0 -p 8000 config.asgi:application`).
-
-Verify backend health endpoint:
+Verify health endpoint:
 - `GET http://127.0.0.1:8000/api/health/` -> `{"status": "ok"}`
 
-## Authentication API Endpoints
+---
 
-Base path: `/api/auth/`
+## 8. Frontend Installation and Startup (`frontend/`)
 
-### 1. Signup — `POST /api/auth/signup/`
-
-Creates a new user with the `fan` role (any client-supplied `role` is ignored) and returns JWT tokens plus user details.
-
-Request body:
-```json
-{
-  "name": "Virat Fan",
-  "email": "fan@example.com",
-  "password": "StrongPassword#123"
-}
-```
-
-Response (`201 Created`):
-```json
-{
-  "access": "<jwt_access_token>",
-  "refresh": "<jwt_refresh_token>",
-  "user": {
-    "id": 1,
-    "name": "Virat Fan",
-    "email": "fan@example.com",
-    "role": "fan",
-    "date_joined": "2026-12-25T10:30:00Z"
-  }
-}
-```
-
-### 2. Login — `POST /api/auth/login/`
-
-Authenticates a user with email and password.
-
-Request body:
-```json
-{
-  "email": "fan@example.com",
-  "password": "StrongPassword#123"
-}
-```
-
-Response (`200 OK`): returns `{ "access", "refresh", "user" }`. Returns `401 Unauthorized` on invalid credentials.
-
-### 3. Current User Profile — `GET /api/auth/me/`
-
-Requires header `Authorization: Bearer <access_token>`.
-
-Response (`200 OK`):
-```json
-{
-  "id": 1,
-  "name": "Virat Fan",
-  "email": "fan@example.com",
-  "role": "fan",
-  "date_joined": "2026-12-25T10:30:00Z"
-}
-```
-
-`PATCH /api/auth/me/` allows updating `name` only (`role` and `email` are read-only).
-
-### 4. Refresh Token — `POST /api/auth/token/refresh/`
-
-Request body:
-```json
-{
-  "refresh": "<jwt_refresh_token>"
-}
-```
-
-## Real-Time Live Match WebSocket
-
-- **Endpoint**: `ws://127.0.0.1:8000/ws?matchId=<id>&since=<seq>`
-- **Access & Safety**: Public read-only live score stream for any valid match. Client write attempts over this WebSocket return `{"type": "error", "code": "forbidden_action", ...}` without crashing the connection. Invalid/missing `matchId` or negative/invalid `since` rejects with WebSocket close codes `4400` / `4404`.
-- **Reconnect Replay**: On connection, missed deliveries with global match sequence `seq > since` (across innings) are replayed in ascending order before live events are sent.
-- **Event Format** (broadcast after PostgreSQL transaction commit):
-```json
-{
-  "type": "ball",
-  "seq": 123,
-  "delivery": { "...": "..." },
-  "scoreboard": {
-    "match_id": 1,
-    "status": "live",
-    "innings_number": 1,
-    "batting_team": "India",
-    "bowling_team": "Australia",
-    "total_runs": 18,
-    "wickets": 1,
-    "legal_balls": 6,
-    "overs": "1.0",
-    "run_rate": 18.0
-  }
-}
-```
-
-*(Production/multi-instance WebSocket broadcasting uses Redis via `REDIS_URL`; isolated WebSocket tests run with `InMemoryChannelLayer`.)*
-
-## Predictions & Leaderboard API Endpoints
-
-### 1. Submit Over Prediction — `POST /api/matches/{id}/predictions/`
-
-Requires authenticated user with `fan` role (`Authorization: Bearer <access_token>`). Predicts total runs for an unstarted over using buckets `0-5`, `6-10`, or `11+`. One prediction per fan per innings and over; locked automatically when the over begins.
-
-Request body:
-```json
-{
-  "predicted_bucket": "6-10",
-  "over_number": 1
-}
-```
-
-Response (`201 Created`):
-```json
-{
-  "id": 1,
-  "match": 1,
-  "innings": 1,
-  "innings_number": 1,
-  "over_number": 1,
-  "predicted_bucket": "6-10",
-  "is_locked": false,
-  "is_scored": false,
-  "actual_runs": null,
-  "actual_bucket": null,
-  "points_awarded": 0,
-  "created_at": "2026-12-25T13:45:00Z",
-  "scored_at": null
-}
-```
-
-### 2. Match Leaderboard — `GET /api/matches/{id}/leaderboard/`
-
-Public endpoint returning fans ranked by `total_points` (10 points for exact bucket, 3 for adjacent bucket, 0 otherwise, updated after each completed over).
-
-Response (`200 OK`):
-```json
-{
-  "match_id": 1,
-  "leaderboard": [
-    {
-      "rank": 1,
-      "user_id": 2,
-      "name": "Fan Bravo",
-      "total_points": 13,
-      "scored_predictions": 2,
-      "exact_hits": 1,
-      "updated_at": "2026-12-25T13:50:00Z"
-    }
-  ]
-}
-```
-
-## Fan Chat & AI Moderation API Endpoints
-
-### 1. Send Match Chat Message — `POST /api/matches/{id}/chat/`
-
-Requires authenticated user with `fan` role (`Authorization: Bearer <access_token>`). Enforces a rate limit of 5 messages per user per 10 seconds (`429 Too Many Requests`), moderates content using the Gemini API (`GEMINI_API_KEY` + `GEMINI_MODEL`), persists approved messages in PostgreSQL, and broadcasts them to `/ws/chat/{id}/`.
-
-Request body:
-```json
-{
-  "text": "What a cover drive!"
-}
-```
-
-Response (`201 Created`):
-```json
-{
-  "id": 1,
-  "match": 1,
-  "user": {
-    "id": 2,
-    "name": "Chat Fan"
-  },
-  "text": "What a cover drive!",
-  "created_at": "2026-12-25T14:00:00Z"
-}
-```
-
-Error responses:
-- `400 Bad Request`: empty/whitespace message or exceeds 500 characters
-- `422 Unprocessable Entity`: rejected by AI moderation
-- `429 Too Many Requests`: exceeds 5 messages per 10 seconds
-- `503 Service Unavailable`: Gemini moderation unavailable (fails safely without persisting)
-
-### 2. List Match Chat History — `GET /api/matches/{id}/chat/`
-
-Public endpoint returning recent persisted chat messages for match `{id}` in chronological order.
-
-## AI Commentary & Ask the Match
-
-- **Automatic AI Ball Commentary**: When a ball delivery is recorded via `POST /api/matches/{id}/balls/` without manual `commentary`, a background worker generates one grounded commentary sentence from the delivery and scoreboard data and saves it to `BallDelivery.commentary` without delaying or blocking live WebSocket broadcasts.
-- **Ask the Match — `POST /api/matches/{id}/ask/`**: Requires an authenticated user (`Authorization: Bearer <access_token>`). Answers factual questions strictly from stored PostgreSQL match, innings, scoreboard, and ball delivery data.
-
-Request body:
-```json
-{
-  "question": "What is the current score and venue?"
-}
-```
-
-Response (`200 OK`):
-```json
-{
-  "answer": "India are 4/0 after 0.1 overs at Wankhede Stadium."
-}
-```
-
-Returns `400` for empty/oversized questions, `401` if unauthenticated, `404` for unknown matches, and `503` if the Gemini API is unavailable.
-
-## Admin Match Simulation
-
-- **Simulate Match — `POST /api/matches/{id}/simulate/`**: Requires an authenticated `admin` user (`Authorization: Bearer <access_token>`). Simulates ball-by-ball deliveries (runs, wickets, wides, no-balls) across both innings using existing delivery, scoreboard, prediction-scoring, WebSocket broadcast, and AI commentary logic. Prevents simultaneous or duplicate simulations on completed matches (`409 Conflict`).
-
-Request body (all fields optional):
-```json
-{
-  "overs_per_innings": 2,
-  "seed": 42,
-  "delay_seconds": 0.0
-}
-```
-
-Response (`200 OK`):
-```json
-{
-  "match_id": 1,
-  "status": "completed",
-  "overs_per_innings": 2,
-  "deliveries_simulated": 25,
-  "result": "Australia won by 8 wicket(s)",
-  "innings": []
-}
-```
-
-## Real Cricket Data (SportScore API)
-
-Public endpoints proxying and caching SportScore responses for `60` seconds (`User-Agent: KrikbuzzLive/1.0`), using `CACHES['default']` (Redis in production, `LocMemCache` locally):
-
-- `GET /api/matches/real/` — optional `?status=live|upcoming|completed` and `?date=YYYY-MM-DD`
-- `GET /api/matches/real/<slug>/` — match summary, scorecard (when available), and provider ball-by-ball entries without fabricating missing deliveries
-
-### Frontend (React + Vite + Tailwind CSS)
-
-In a second terminal:
+Open a second PowerShell terminal:
 
 ```powershell
 cd frontend
@@ -356,3 +105,102 @@ npm run dev
 ```
 
 Open `http://localhost:5173` in your browser.
+
+---
+
+## 9. `.env.example` Placeholder Configuration
+
+- **`backend/.env.example`**: includes safe placeholders for `DJANGO_DEBUG`, `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`, `DB_*`, `USE_REDIS`, `REDIS_URL`, `JWT_*`, `THROTTLE_*`, `DJANGO_SECURE_*`, `GEMINI_API_KEY`, and `GEMINI_MODEL`.
+- **`frontend/.env.example`**:
+  ```env
+  VITE_API_BASE_URL=http://127.0.0.1:8000/api
+  VITE_WS_BASE_URL=ws://127.0.0.1:8000/ws
+  ```
+
+---
+
+## 10. Required Environment Variables
+
+| Variable | Where | Local Default | Production Requirement |
+|---|---|---|---|
+| `DJANGO_DEBUG` | Backend | `True` | Must be `False` (default if omitted) |
+| `DJANGO_SECRET_KEY` | Backend | Transient dev key | **Required** cryptographically random key |
+| `DJANGO_ALLOWED_HOSTS` | Backend | `localhost,127.0.0.1` | **Required** explicit hostnames (no `*`) |
+| `CORS_ALLOWED_ORIGINS` | Backend | `http://localhost:5173,http://127.0.0.1:5173` | Deployed HTTPS frontend origin(s) |
+| `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | Backend | Local Postgres (`5432`) | **Required** managed PostgreSQL credentials |
+| `REDIS_URL` / `USE_REDIS` | Backend | `USE_REDIS=False` (in-memory) | **`REDIS_URL` required** when `DEBUG=False` |
+| `GEMINI_API_KEY` | Backend | Optional locally (`503` if unset) | Required for AI commentary, chat moderation, Ask Match & summary |
+| `VITE_API_BASE_URL` | Frontend | `http://127.0.0.1:8000/api` | Deployed HTTPS backend `/api` URL |
+| `VITE_WS_BASE_URL` | Frontend | `ws://127.0.0.1:8000/ws` | Deployed `wss://.../ws` WebSocket URL |
+
+---
+
+## 11. Test Commands and Actual Results
+
+Run from `backend/`:
+```powershell
+.\.venv\Scripts\python.exe manage.py check
+.\.venv\Scripts\python.exe manage.py makemigrations --check --dry-run
+.\.venv\Scripts\python.exe manage.py test
+```
+- `manage.py check`: **PASS** (`System check identified no issues (0 silenced).`)
+- `manage.py makemigrations --check --dry-run`: **PASS** (`No changes detected`)
+- `manage.py test`: **PASS** (`Ran 73 tests in 375.825s — OK`) *(unit/API tests mock external Gemini and SportScore HTTP calls; live SportScore and Gemini integrations were separately verified via real requests)*
+
+Run from `frontend/`:
+```powershell
+npm run lint
+npm test
+npm run build
+```
+- `npm run lint` (`oxlint`): **PASS** (`Found 0 warnings and 0 errors.` across 32 files)
+- `npm test` (`vitest run`): **PASS** (`Test Files 6 passed (6)`, `Tests 31 passed (31)`)
+- `npm run build` (`vite build`): **PASS** (`45 modules transformed`, built cleanly to `dist/`)
+
+---
+
+## 12. Test User Accounts
+
+No hard-coded demo accounts or passwords are shipped in code or documentation. Create test accounts locally:
+- **Fan user**: Register through the UI (`/signup`) or `POST /api/auth/signup/` (always receives `fan` role).
+- **Admin user**: Run `.\.venv\Scripts\python.exe manage.py createsuperuser` inside `backend/` to access `/admin` match management and live simulation controls.
+
+---
+
+## 13. Feature Implementation Status
+
+| Feature | Status | Notes |
+|---|---|---|
+| Email Signup / Login / SimpleJWT Auth & Role Guards | Implemented & Tested | Fan role forced on signup; admin protected |
+| Live & Completed Match Scoreboard + Replay API | Implemented & Tested | PostgreSQL `Match`, `Innings`, `BallDelivery` + global `match_sequence` |
+| WebSocket Live Score Updates (`/ws?matchId=<id>&since=<seq>`) | Implemented & Tested | Replay before live events; `transaction.on_commit` broadcast |
+| Next-Ball Prediction (9 choices) & Over Predictions | Implemented & Tested | `+10` exact / `0` miss, atomic locking, leaderboard ranking |
+| Global & Match Leaderboards (`/leaderboard`) | Implemented & Tested | HTTP `200` with empty list when no scores exist |
+| Moderated Match Chat (`/api/matches/<id>/chat/` & `/ws/chat/<id>/`) | Implemented & Tested | 5 msg / 10s rate limit; fail-closed Gemini HTTP `422` rejection |
+| Gemini Commentary, Ask the Match & AI Summary | Implemented & Tested | Tested mocked in `manage.py test` + live Gemini verified separately |
+| SportScore Live/Fixtures/Detail Proxy (60s Cache) | Implemented & Tested | Tested mocked in `manage.py test` + live SportScore verified separately |
+| Completed Match Parity (`ScorecardPanel`, History, Ask AI) | Implemented & Tested | Submissions closed with clear message; history & AI retained |
+
+---
+
+## 14. AI Usage Log
+
+| Feature | Gemini Used? | Exact Purpose & Guardrails |
+|---|---|---|
+| Live Ball Commentary | Yes | One-line sentence (`<= 25` words) asynchronously generated from recorded delivery & scoreboard JSON only |
+| Fan Chat Moderation | Yes | Fail-closed safety classification before PostgreSQL persistence (`422` unsafe, `503` unavailable) |
+| Ask the Match (`POST .../ask/`) | Yes | Answers fan questions (Playing XI, batting, bowling, score, analysis, follow-ups) strictly from stored/provider match JSON |
+| AI Match Summary (`.../summary/`) | Yes | Generates overview, batting/bowling performance, wickets, situation, and 3 highlights, cached by `(match_id, latest_seq, status)` |
+| Prediction Scoring & Leaderboard | **No** | Strictly deterministic Django ORM comparison (`classify_delivery_outcome`) inside DB transactions |
+| Score Calculations & Legal Overs | **No** | Deterministic backend aggregation (`legal_balls // 6 . legal_balls % 6`) |
+
+---
+
+## 15. Known Limitations & Deployment Notes
+
+- **SportScore External Ball-by-Ball Coverage**: Free-tier SportScore fixtures frequently omit `cricket_commentary` (`null`) and `lineups` (`null`). When missing, Krikbuzz Live displays real aggregate scores/scorecards honestly, reports unavailability in Ask the Match without inventing players, and disables external next-ball predictions rather than fabricating deliveries.
+- **Admin-Operated Live Fixtures**: Interactive local matches (`/matches/:id`) update when an admin records individual deliveries (`Record Live Ball` in `/admin`) or runs `Simulate Match`.
+- **Daphne Development Reloading**: `daphne` does not auto-reload Python modules on file edits; restart the backend process after editing Django code.
+- **Deployment Readiness**: Production config (`backend/config/settings.py`, `backend/Procfile`, `frontend/vercel.json`, WhiteNoise static storage, HTTPS/HSTS headers, Redis channel/cache config) is implemented and verified fail-safe locally, **not yet deployed to a public cloud host** (no public URL active until hosted with production PostgreSQL & Redis).
+
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for system diagrams, ER schema, WebSocket/REST architecture, and scoring workflows.

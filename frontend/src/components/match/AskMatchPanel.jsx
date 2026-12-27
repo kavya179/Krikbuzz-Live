@@ -1,23 +1,122 @@
 import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/useAuth';
-import { askMatchQuestion } from '../../services/api';
+import { askMatchQuestion, askRealMatchQuestion } from '../../services/api';
 
 const SUGGESTED_QUESTIONS = [
-  'Who is batting and what is the current score?',
-  'What is the current run rate and how many wickets have fallen?',
-  'Summarize the current innings.',
-  'What happened in the previous over?',
+  {
+    category: 'Playing XI',
+    text: 'What is the Playing XI and who are captain and keeper?',
+  },
+  {
+    category: 'Batting',
+    text: 'Who is the top scorer and what is their strike rate?',
+  },
+  {
+    category: 'Bowling',
+    text: 'Who has the best bowling figures and economy rate?',
+  },
+  {
+    category: 'Score & Chase',
+    text: 'What is the current score, run rate, and target?',
+  },
+  {
+    category: 'Analysis',
+    text: 'Compare both teams and explain turning points.',
+  },
 ];
 
-export default function AskMatchPanel({ matchId }) {
+function getStorageKey(matchId, isRealMatch) {
+  return `krikbuzz_ask_${isRealMatch ? 'real' : 'sim'}_${matchId}`;
+}
+
+function readStoredHistory(storageKey) {
+  try {
+    const raw = window.sessionStorage.getItem(storageKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredHistory(storageKey, list) {
+  try {
+    if (!list || list.length === 0) {
+      window.sessionStorage.removeItem(storageKey);
+    } else {
+      window.sessionStorage.setItem(storageKey, JSON.stringify(list.slice(0, 12)));
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+function FormattedAnswer({ text }) {
+  const lines = String(text || '').split(/\r?\n/);
+  const blocks = [];
+  let currentBullets = [];
+
+  function flushBullets() {
+    if (currentBullets.length > 0) {
+      blocks.push({ type: 'list', items: currentBullets });
+      currentBullets = [];
+    }
+  }
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushBullets();
+      continue;
+    }
+    if (/^[-*•]\s+/.test(line)) {
+      currentBullets.push(line.replace(/^[-*•]\s+/, ''));
+    } else {
+      flushBullets();
+      blocks.push({ type: 'paragraph', text: line });
+    }
+  }
+  flushBullets();
+
+  if (blocks.length === 0) {
+    return <p className="mt-1.5 break-words text-slate-800">{text}</p>;
+  }
+
+  return (
+    <div className="mt-1.5 space-y-2 text-slate-800">
+      {blocks.map((block, idx) =>
+        block.type === 'list' ? (
+          <ul
+            key={idx}
+            className="list-disc space-y-1 pl-5 text-sm text-slate-800"
+          >
+            {block.items.map((item, bIdx) => (
+              <li key={bIdx} className="break-words">
+                {item}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p key={idx} className="break-words text-sm leading-relaxed">
+            {block.text}
+          </p>
+        )
+      )}
+    </div>
+  );
+}
+
+export default function AskMatchPanel({ matchId, isRealMatch = false }) {
   const { isAuthenticated } = useAuth();
   const location = useLocation();
+  const storageKey = getStorageKey(matchId, isRealMatch);
 
   const [question, setQuestion] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [qaList, setQaList] = useState([]);
+  const [qaList, setQaList] = useState(() => readStoredHistory(storageKey));
 
   async function submitQuestion(rawQuestion) {
     const cleaned = rawQuestion.trim();
@@ -29,12 +128,25 @@ export default function AskMatchPanel({ matchId }) {
     setSubmitting(true);
     setError('');
 
+    const historyTurns = qaList
+      .slice(0, 6)
+      .reverse()
+      .map((item) => ({ question: item.question, answer: item.answer }));
+
     try {
-      const data = await askMatchQuestion(matchId, { question: cleaned });
-      setQaList((prev) => [
-        { id: Date.now(), question: cleaned, answer: data.answer },
-        ...prev,
-      ]);
+      const apiCall = isRealMatch ? askRealMatchQuestion : askMatchQuestion;
+      const data = await apiCall(matchId, {
+        question: cleaned,
+        history: historyTurns,
+      });
+      setQaList((prev) => {
+        const next = [
+          { id: Date.now(), question: cleaned, answer: data.answer },
+          ...prev,
+        ];
+        writeStoredHistory(storageKey, next);
+        return next;
+      });
       setQuestion('');
     } catch (err) {
       if (err.status === 401) {
@@ -62,15 +174,31 @@ export default function AskMatchPanel({ matchId }) {
     submitQuestion(question);
   }
 
+  function handleClearHistory() {
+    setQaList([]);
+    writeStoredHistory(storageKey, []);
+  }
+
   return (
     <div className="space-y-4">
-      <div>
-        <h3 className="text-sm font-bold uppercase tracking-wide text-slate-900">
-          Ask the Match
-        </h3>
-        <p className="mt-1 text-xs text-slate-600">
-          Ask factual questions about Match #{matchId} grounded strictly in stored scores, innings, overs, and ball deliveries.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-bold uppercase tracking-wide text-slate-900">
+            Ask the Match
+          </h3>
+          <p className="mt-1 text-xs text-slate-600">
+            Ask about Playing XI, batting, bowling, match analysis, or follow-ups grounded strictly in this match&apos;s data.
+          </p>
+        </div>
+        {qaList.length > 0 && (
+          <button
+            type="button"
+            onClick={handleClearHistory}
+            className="rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:border-slate-300 hover:text-slate-900"
+          >
+            Clear session ({qaList.length})
+          </button>
+        )}
       </div>
 
       {!isAuthenticated ? (
@@ -97,13 +225,16 @@ export default function AskMatchPanel({ matchId }) {
           <div className="flex flex-wrap gap-1.5">
             {SUGGESTED_QUESTIONS.map((sample) => (
               <button
-                key={sample}
+                key={sample.text}
                 type="button"
                 disabled={submitting}
-                onClick={() => setQuestion(sample)}
+                onClick={() => setQuestion(sample.text)}
                 className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-[#007A4D] hover:text-[#006B44] disabled:opacity-50"
               >
-                {sample}
+                <span className="mr-1 font-bold text-[#007A4D]">
+                  {sample.category}:
+                </span>
+                {sample.text}
               </button>
             ))}
           </div>
@@ -126,7 +257,7 @@ export default function AskMatchPanel({ matchId }) {
                   setQuestion(e.target.value);
                   if (error) setError('');
                 }}
-                placeholder="e.g. What is the current score and run rate?"
+                placeholder="e.g. What is India's 11, top scorer, or bowling figures?"
                 aria-label="Ask a question about the match"
                 className="flex-1 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder-slate-400 focus:border-[#007A4D] focus:outline-none focus:ring-1 focus:ring-[#007A4D]"
               />
@@ -152,7 +283,7 @@ export default function AskMatchPanel({ matchId }) {
               <p className="break-words text-xs font-bold text-[#006B44]">
                 Q: {item.question}
               </p>
-              <p className="mt-1.5 break-words text-slate-800">{item.answer}</p>
+              <FormattedAnswer text={item.answer} />
             </div>
           ))}
         </div>
